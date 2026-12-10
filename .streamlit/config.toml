@@ -1,0 +1,22 @@
+[theme]
+base = "light"
+primaryColor = "#111111"
+backgroundColor = "#F8F8F5"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#0A0A0A"
+font = "sans serif"
+baseRadius = "none"
+buttonRadius = "none"
+borderColor = "#111111"
+dataframeBorderColor = "#111111"
+dataframeHeaderBackgroundColor = "#EFEFEA"
+dataframeHeaderTextColor = "#0A0A0A"
+showWidgetBorder = true
+showSidebarBorder = true
+linkColor = "#0A0A0A"
+greenColor = "#0A7A3E"
+redColor = "#C41230"
+orangeColor = "#B47200"
+
+[browser]
+gatherUsageStats = false

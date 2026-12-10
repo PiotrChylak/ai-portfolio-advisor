@@ -1,0 +1,43 @@
+# Sekrety i konfiguracja lokalna (NIGDY nie commitować)
+.env
+.env.local
+.env.*.local
+.streamlit/secrets.toml
+
+# Środowiska wirtualne i cache Pythona
+.venv/
+venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Lokalna baza SQLite (odtwarzana automatycznie z database/schema.sql;
+# może zawierać lokalne ustawienia SMTP/e-mail i historię sesji)
+database/*.db
+database/*.db-wal
+database/*.db-shm
+*.sqlite
+*.sqlite3
+
+# Dokumenty i pliki pracy (wykluczone z repozytorium aplikacji)
+*.pdf
+*.docx
+*.doc
+*.odt
+*.pptx
+*.xlsx
+
+# Pliki systemowe, logi i IDE
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/

@@ -1,0 +1,13 @@
+requests
+pandas
+numpy
+web3
+python-dotenv
+feedparser
+transformers
+torch
+plotly
+streamlit
+schedule
+xlrd
+openpyxl
