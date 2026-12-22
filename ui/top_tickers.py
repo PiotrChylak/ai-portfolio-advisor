@@ -1,51 +1,33 @@
 """
-Samoprzewijalne paski informacyjne (Ticker Tape) na górze aplikacji w stylu Swiss Soft:
-1. Pasek 1 („OKAZJE & RUCHY”): okazje z matrycy AI (KUP / głębokie wyprzedanie RSI) oraz
-   największe wzrosty i spadki 24h (4 zwięzłe pola: ikona+symbol, cena, 24h%, krótki tag).
-2. Pasek 2 („TOP NEWSY”): najważniejsze, zdeduplikowane wiadomości redakcyjne i makro
-   (3 zwięzłe pola: etykieta sentymentu/GEO, krótki klikalny nagłówek, źródło).
-
-Style CSS są samowystarczalne (wstrzykiwane razem z komponentem), a znaczniki używają
-czystego HTML/CSS + ikon data-URI <img>, dzięki czemu są w 100% odporne na DOMPurify i hot-reload.
+Samoprzewijalne paski informacyjne (Ticker Tape) na górze aplikacji w stylu Swiss Soft — 3 wyraźnie rozdzielone listwy:
+1. „OKAZJE RYNKOWE”: niezależne od portfela okazje z całego rynku (ze skanera matematyczno-NLP:
+   ikona + symbol, cena, wynik 0–100, krótki tag typu WYPRZEDANIE / WYBICIE / SPADAJĄCY NÓŻ).
+2. „ŚLEDZONE · RUCHY”: wzrosty i spadki 24h Twoich śledzonych i portfelowych aktywów
+   (ikona + symbol, cena, zmiana 24h %, krótki tag ruchu).
+3. „TOP NEWSY”: najważniejsze, zdeduplikowane wiadomości redakcyjne i makro
+   (tag GEO/POZ/NEG/MAKRO/INFO, krótki klikalny nagłówek, skrócone źródło).
 """
 
 from __future__ import annotations
 
-import html
-import json
-import re
 from dataclasses import dataclass
-from typing import Any
+import html
+import re
 
-import requests
 import streamlit as st
 
 from agents.brain import AnalysisCycleResult
 from core.models import MarketSnapshot, NewsItem, Recommendation, TechnicalSignals
 from database.db_manager import DatabaseManager
+from modules.opportunity_scanner import MarketOpportunity
 from ui.crypto_icons import render_crypto_icon_img
 from ui.styles import render_html_safe
+from ui.view_opportunities import get_market_opportunities_cached
 
 
 _STABLECOIN_IDS = {"tether", "usd-coin", "dai", "first-digital-usd", "ethena-usde"}
 _STABLECOIN_SYMS = {"USDT", "USDC", "DAI", "FDUSD", "TUSD", "USDE"}
 
-# Dodatkowa pula płynnych par Binance USDT do wychwytywania dużych ruchów 24h na szerokim rynku
-_EXTRA_MARKET_PAIRS: tuple[tuple[str, str], ...] = (
-    ("AAVE", "AAVEUSDT"),
-    ("DOGE", "DOGEUSDT"),
-    ("SUI", "SUIUSDT"),
-    ("TON", "TONUSDT"),
-    ("ARB", "ARBUSDT"),
-    ("LTC", "LTCUSDT"),
-    ("NEAR", "NEARUSDT"),
-    ("ATOM", "ATOMUSDT"),
-    ("OP", "OPUSDT"),
-    ("TRX", "TRXUSDT"),
-    ("XLM", "XLMUSDT"),
-)
-
-# Zaufane konta mediów na Bluesky (fallback, gdyby brakowało newsów RSS)
 _TRUSTED_SOCIAL_DOMAINS = (
     "reuters.com",
     "bloomberg.com",
@@ -55,12 +37,21 @@ _TRUSTED_SOCIAL_DOMAINS = (
     "decrypt.co",
 )
 
-# Słowa pomijane przy wykrywaniu duplikatów tematycznych w nagłówkach
 _TOPIC_STOPWORDS = {
     "the", "and", "for", "with", "that", "from", "into", "over", "amid", "says",
     "said", "will", "after", "more", "than", "this", "have", "been", "about",
     "crypto", "market", "markets", "price", "prices", "could", "would", "before",
 }
+
+
+@dataclass
+class OpportunityTickerEntry:
+    symbol: str
+    price_usd: float
+    score_100: float
+    badge_label: str
+    badge_tone: str          # good | gold | warn | bad | neutral
+    tooltip: str
 
 
 @dataclass
@@ -92,7 +83,7 @@ def _clean_plain_text(raw: str) -> str:
     return " ".join(no_tags.split())
 
 
-def _truncate_clean(text: str, max_len: int = 62) -> str:
+def _truncate_clean(text: str, max_len: int = 60) -> str:
     cleaned = _clean_plain_text(text)
     if len(cleaned) <= max_len:
         return cleaned
@@ -103,14 +94,12 @@ def _truncate_clean(text: str, max_len: int = 62) -> str:
 
 
 def _format_compact_price(price: float) -> str:
-    """Kompaktowy, czytelny format ceny USD na pasek (bez nadmiarowych zer)."""
+    """Kompaktowy, czytelny format ceny USD na pasek."""
     p = float(price or 0.0)
     if p <= 0:
         return "$—"
     if p >= 1000:
         return f"${p:,.0f}"
-    if p >= 10:
-        return f"${p:,.2f}"
     if p >= 1:
         return f"${p:,.2f}"
     if p >= 0.01:
@@ -135,92 +124,65 @@ def _topic_keywords(title: str) -> set[str]:
     return {w for w in words if w not in _TOPIC_STOPWORDS}
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def _fetch_extra_binance_movers() -> list[dict[str, Any]]:
-    """
-    Lekkie, buforowane (5 min) zapytanie do publicznego Binance API (bez klucza)
-    dla puli płynnych altcoinów — wychwytuje duże wzrosty/spadki spoza portfela.
-    """
-    symbols_param = json.dumps([pair for _, pair in _EXTRA_MARKET_PAIRS], separators=(",", ":"))
-    try:
-        resp = requests.get(
-            "https://api.binance.com/api/v3/ticker/24hr",
-            params={"symbols": symbols_param},
-            headers={"User-Agent": "AI-Portfolio-Agent/1.0"},
-            timeout=2.5,
-        )
-        if resp.status_code != 200:
-            return []
-        payload = resp.json()
-        if not isinstance(payload, list):
-            return []
-        pair_to_sym = {pair: sym for sym, pair in _EXTRA_MARKET_PAIRS}
-        rows: list[dict[str, Any]] = []
-        for item in payload:
-            pair = str(item.get("symbol") or "")
-            sym = pair_to_sym.get(pair)
-            if not sym:
-                continue
-            price = float(item.get("lastPrice") or 0.0)
-            chg = float(item.get("priceChangePercent") or 0.0)
-            if price > 0:
-                rows.append({"symbol": sym, "price_usd": price, "change_24h_pct": round(chg, 2)})
-        return rows
-    except Exception:
+def build_opportunity_ticker_entries(
+    opportunities: list[MarketOpportunity],
+    max_items: int = 8,
+) -> list[OpportunityTickerEntry]:
+    """Buduje zwięzłe wpisy z niezależnego skanera okazji całego rynku na pasek 1."""
+    if not opportunities:
         return []
 
+    # Priorytet: potwierdzone okazje (wybicie / wyprzedanie), potem ewentualnie najciekawsze obserwowane
+    confirmed = [o for o in opportunities if o.setup_kind in {"MEAN_REVERSION", "BREAKOUT"}]
+    watch = [o for o in opportunities if o.setup_kind == "FALLING_KNIFE"]
+    others = [o for o in opportunities if o.setup_kind not in {"MEAN_REVERSION", "BREAKOUT", "FALLING_KNIFE", "OVERBOUGHT"}]
 
-def _classify_market_item(
-    symbol: str,
-    price: float,
+    pool = confirmed[:max_items]
+    if len(pool) < 6:
+        pool.extend(watch[: max_items - len(pool)])
+    if len(pool) < 5:
+        pool.extend(others[: max(0, 6 - len(pool))])
+
+    entries: list[OpportunityTickerEntry] = []
+    for o in pool[:max_items]:
+        tip = (
+            f"{o.symbol} ({o.name}) · {o.verdict} · Wynik: {o.opportunity_score:.0f}/100 · "
+            f"Z-Score: {o.z_score_60:+.2f}σ · RSI: {o.rsi_14:.1f} · Rabat 90D: {o.drawdown_90d_pct:+.1f}% · "
+            f"NLP: {o.nlp_score:+.2f}"
+        )
+        entries.append(
+            OpportunityTickerEntry(
+                symbol=o.symbol,
+                price_usd=o.price_usd,
+                score_100=o.opportunity_score,
+                badge_label=o.short_badge,
+                badge_tone=o.tone,
+                tooltip=tip,
+            )
+        )
+    return entries
+
+
+def _classify_tracked_mover(
     chg_24h: float,
     rec: Recommendation | None,
-    tech: TechnicalSignals | None,
 ) -> tuple[str, str, float]:
-    """
-    Wyznacza zwięzłą, niepowtarzalną etykietę (etykieta, ton, priorytet) na podstawie
-    sygnałów AI, dużych ruchów 24h oraz skrajnych odczytów RSI.
-    """
-    rsi = tech.rsi if (tech and tech.rsi is not None) else None
-    action = rec.action if rec else ""
+    """Zwięzły tag ruchu 24h dla śledzonych / portfelowych aktywów (pasek 2)."""
     override = bool(rec.protective_override) if rec else False
-
-    # 1. Wyraźna okazja z matrycy AI
-    if action == "SILNE KUP":
-        return "SILNA OKAZJA", "good", 125.0 + abs(chg_24h)
-    if action == "KUP":
-        return "OKAZJA KUP", "good", 112.0 + abs(chg_24h)
-
-    # 2. Aktywna blokada ochronna
     if override:
-        return "BLOKADA", "bad", 104.0 + abs(chg_24h)
-
-    # 3. Duże dzienne ruchy cenowe (mają pierwszeństwo nad ogólnym RSI, żeby uniknąć spamu „WYPRZEDANE”)
+        return "BLOKADA", "bad", 110.0 + abs(chg_24h)
     if chg_24h >= 4.5:
-        return "SILNY WZROST", "good", 98.0 + chg_24h
+        return "SILNY WZROST", "good", 100.0 + chg_24h
     if chg_24h <= -5.0:
-        return "DUŻY SPADEK", "bad", 94.0 + abs(chg_24h)
-
-    # 4. Głębokie wyprzedanie / wykupienie techniczne z konkretną wartością RSI
-    if rsi is not None and rsi <= 28.0:
-        return f"RSI {int(round(rsi))} · OKAZJA", "gold", 88.0 + (30.0 - rsi)
-    if rsi is not None and rsi >= 72.0:
-        return f"RSI {int(round(rsi))} · WYKUP.", "warn", 80.0 + (rsi - 70.0)
-
-    # 5. Wyraźne ruchy dzienne
+        return "DUŻY SPADEK", "bad", 96.0 + abs(chg_24h)
     if chg_24h >= 1.5:
-        return "WZROST", "good", 72.0 + chg_24h
+        return "WZROST", "good", 74.0 + chg_24h
     if chg_24h <= -2.5:
-        return "SPADEK", "bad", 64.0 + abs(chg_24h)
-
-    # 6. Sygnał sprzedażowy z matrycy lub mniejszy ruch
-    if action == "SPRZEDAJ":
-        return "SPRZEDAJ", "bad", 56.0 + abs(chg_24h)
+        return "SPADEK", "bad", 66.0 + abs(chg_24h)
     if chg_24h >= 0.4:
-        return "NA PLUSIE", "good", 46.0 + chg_24h
+        return "NA PLUSIE", "good", 48.0 + chg_24h
     if chg_24h <= -0.8:
-        return "KOREKTA", "warn", 36.0 + abs(chg_24h)
-
+        return "KOREKTA", "warn", 38.0 + abs(chg_24h)
     return "STABILNY", "neutral", 18.0 + abs(chg_24h)
 
 
@@ -230,7 +192,8 @@ def build_market_ticker_entries(
     offline_mode: bool = False,
     max_items: int = 8,
 ) -> list[MarketTickerEntry]:
-    """Zbiera i rankuje najciekawsze okazje oraz duże wzrosty/spadki 24h (zrównoważona lista)."""
+    """Zbiera wzrosty i spadki 24h wyłącznie dla śledzonych i portfelowych aktywów użytkownika."""
+    _ = offline_mode  # pasek 2 opiera się w 100% na bieżących notowaniach aktywów śledzonych/portfelowych
     snaps: dict[str, MarketSnapshot] = db.get_market_snapshots()
     recs_by_id: dict[str, Recommendation] = {}
     tech_by_id: dict[str, TechnicalSignals] = {}
@@ -246,11 +209,16 @@ def build_market_ticker_entries(
         for r in db.get_latest_recommendations(limit=25):
             recs_by_id.setdefault(r.coingecko_id, r)
 
+    tracked_ids = list(
+        dict.fromkeys(
+            list(holding_chg.keys())
+            + db.get_active_watchlist()
+            + list(snaps.keys())
+        )
+    )
     candidates: dict[str, MarketTickerEntry] = {}
 
-    # A. Aktywa z portfela i watchlisty (pełny kontekst: cena, 24h%, RSI, rekomendacja AI)
-    all_ids = list(dict.fromkeys(list(snaps.keys()) + list(recs_by_id.keys())))
-    for cid in all_ids:
+    for cid in tracked_ids:
         if cid in _STABLECOIN_IDS:
             snap_st = snaps.get(cid)
             if not snap_st or abs(snap_st.change_24h_pct) < 0.5:
@@ -284,12 +252,12 @@ def build_market_ticker_entries(
         if price <= 0:
             continue
 
-        badge_lbl, badge_tone, prio = _classify_market_item(sym, price, chg, rec, tech)
-        tip_parts = [f"{sym}", f"Cena: {_format_compact_price(price)}", f"24h: {chg:+.2f}%"]
+        badge_lbl, badge_tone, prio = _classify_tracked_mover(chg, rec)
+        tip_parts = [f"{sym} (Śledzone)", f"Cena: {_format_compact_price(price)}", f"24h: {chg:+.2f}%"]
         if tech and tech.rsi is not None:
             tip_parts.append(f"RSI(14): {tech.rsi:.1f}")
         if rec:
-            tip_parts.append(f"Agent: {rec.action}")
+            tip_parts.append(f"Portfel/Matryca: {rec.action}")
 
         candidates[sym] = MarketTickerEntry(
             symbol=sym,
@@ -301,55 +269,19 @@ def build_market_ticker_entries(
             tooltip=" · ".join(tip_parts),
         )
 
-    # B. Opcjonalne wzbogacenie o największe ruchy 24h z szerokiego rynku (Binance, cache 5 min)
-    if not offline_mode:
-        extra_rows = _fetch_extra_binance_movers()
-        extra_up = sorted(
-            [r for r in extra_rows if r["symbol"] not in candidates and r["change_24h_pct"] >= 1.5],
-            key=lambda r: r["change_24h_pct"],
-            reverse=True,
-        )[:3]
-        extra_down = sorted(
-            [r for r in extra_rows if r["symbol"] not in candidates and r["change_24h_pct"] <= -3.5],
-            key=lambda r: r["change_24h_pct"],
-        )[:2]
-        for row in extra_up + extra_down:
-            sym = row["symbol"]
-            price = row["price_usd"]
-            chg = row["change_24h_pct"]
-            badge_lbl, badge_tone, prio = _classify_market_item(sym, price, chg, None, None)
-            candidates[sym] = MarketTickerEntry(
-                symbol=sym,
-                price_usd=price,
-                change_24h_pct=chg,
-                badge_label=badge_lbl,
-                badge_tone=badge_tone,
-                priority=prio - 2.0,
-                tooltip=f"{sym} (szeroki rynek) · Cena: {_format_compact_price(price)} · 24h: {chg:+.2f}%",
-            )
-
-    # Zrównoważony dobór: max 2-3 okazje (KUP / RSI) + top wzrosty + największe spadki
+    # Zrównoważony dobór: top wzrosty + największe spadki wśród śledzonych
     all_entries = list(candidates.values())
-    opps = sorted(
-        [e for e in all_entries if "OKAZJA" in e.badge_label],
-        key=lambda x: x.priority,
-        reverse=True,
-    )
-    selected: list[MarketTickerEntry] = list(opps[:3])
-    used = {e.symbol for e in selected}
-
     gainers = sorted(
-        [e for e in all_entries if e.symbol not in used and e.change_24h_pct > 0.25],
+        [e for e in all_entries if e.change_24h_pct > 0.2],
         key=lambda x: x.change_24h_pct,
         reverse=True,
     )
-    for g in gainers[:3]:
-        selected.append(g)
-        used.add(g.symbol)
+    selected: list[MarketTickerEntry] = list(gainers[:3])
+    used = {e.symbol for e in selected}
 
     rest = sorted(
         [e for e in all_entries if e.symbol not in used],
-        key=lambda x: (x.priority, abs(x.change_24h_pct)),
+        key=lambda x: (abs(x.change_24h_pct), x.priority),
         reverse=True,
     )
     for item in rest:
@@ -365,7 +297,7 @@ def build_news_ticker_entries(
     db: DatabaseManager,
     max_items: int = 7,
 ) -> list[NewsTickerEntry]:
-    """Wybiera najważniejsze, zdeduplikowane (także tematycznie) wiadomości na górny pasek."""
+    """Wybiera najważniejsze, zdeduplikowane (także tematycznie) wiadomości na pasek 3."""
     raw_items: list[NewsItem] = db.get_news_items(limit=120)
     if not raw_items:
         return []
@@ -440,7 +372,6 @@ def build_news_ticker_entries(
 
     scored_candidates.sort(key=lambda pair: pair[0].priority, reverse=True)
 
-    # Deduplikacja tematyczna: nie powtarzamy dwóch prawie identycznych historii z rzędu
     picked: list[NewsTickerEntry] = []
     picked_topics: list[set[str]] = []
     for entry, kw in scored_candidates:
@@ -454,70 +385,108 @@ def build_news_ticker_entries(
     return picked
 
 
-def _build_ticker_css(market_dur_s: int, news_dur_s: int) -> str:
-    """Zwraca samowystarczalny blok CSS (zero pustych linii, zero wcięć) dla obu pasków."""
+def _build_ticker_css(opp_dur_s: int, market_dur_s: int, news_dur_s: int) -> str:
+    """Samowystarczalny blok CSS (zero pustych linii, zero wcięć) — czytelna, spójna tabela przewijana Swiss Soft."""
     return (
         "<style>"
         "@keyframes tk-marquee{0%{transform:translate3d(0,0,0);}100%{transform:translate3d(-50%,0,0);}}"
-        "div[data-testid='stHtml']:has(.tk-stack){width:100%!important;max-width:100%!important;overflow:hidden!important;}"
-        ".tk-stack{display:flex!important;flex-direction:column!important;gap:9px;width:100%;max-width:100%;margin:4px 0 1.05rem 0;box-sizing:border-box;}"
-        ".tk-row{display:flex!important;flex-direction:row!important;align-items:stretch!important;width:100%;max-width:100%;background:#FFFFFF;border:1px solid #CECEC6;overflow:hidden;box-sizing:border-box;transition:border-color 0.15s ease;}"
-        ".tk-row:hover{border-color:#111111;}"
-        ".tk-row-market{height:54px;border-left:4px solid #D48806;}"
-        ".tk-row-news{height:48px;border-left:4px solid #18181B;}"
-        ".tk-label{display:inline-flex!important;align-items:center!important;gap:8px;flex:0 0 174px;padding:0 15px;font-family:'JetBrains Mono',ui-monospace,Consolas,monospace;font-size:0.76rem;font-weight:800;letter-spacing:0.07em;text-transform:uppercase;white-space:nowrap;box-sizing:border-box;z-index:2;}"
-        ".tk-label-market{background:#18181B;color:#FFFFFF;border-right:1px solid #18181B;}"
-        ".tk-label-news{background:#F3F3EE;color:#0A0A0A;border-right:1px solid #D6D6CE;}"
-        ".tk-dot-gold{display:inline-block;width:8px;height:8px;background:#D48806;flex-shrink:0;}"
-        ".tk-dot-ink{display:inline-block;width:8px;height:8px;background:#18181B;border:1px solid #D48806;box-sizing:border-box;flex-shrink:0;}"
-        ".tk-viewport{position:relative;flex:1 1 auto;min-width:0;overflow:hidden!important;display:flex!important;align-items:center!important;-webkit-mask-image:linear-gradient(90deg,transparent 0%,#000 24px,#000 calc(100% - 24px),transparent 100%);mask-image:linear-gradient(90deg,transparent 0%,#000 24px,#000 calc(100% - 24px),transparent 100%);}"
-        ".tk-track{display:flex!important;flex-direction:row!important;align-items:center!important;width:max-content!important;will-change:transform;}"
+        "div[data-testid='stHtml']:has(.tk-stack){width:100%!important;max-width:100%!important;overflow:visible!important;box-sizing:border-box!important;}"
+        ".tk-stack{display:flex!important;flex-direction:column!important;gap:0;width:100%;max-width:100%;margin:4px 0 1.1rem 0;background:#FFFFFF;border:1px solid #C4C4BC;border-top:3px solid #D48806;box-shadow:0 2px 6px rgba(10,10,10,0.05);overflow:hidden;box-sizing:border-box;}"
+        ".tk-row{display:flex!important;flex-direction:row!important;align-items:stretch!important;width:100%;max-width:100%;height:44px;background:#FFFFFF;border-bottom:1px solid #E5E5DD;overflow:hidden;box-sizing:border-box;}"
+        ".tk-row:last-child{border-bottom:none;}"
+        ".tk-row-opp{background:#FDFCF8;}"
+        ".tk-row-market{background:#FFFFFF;}"
+        ".tk-row-news{background:#FFFFFF;}"
+        ".tk-label{display:inline-flex!important;align-items:center!important;gap:8px;flex:0 0 162px;padding:0 13px;background:#F4F4EE;color:#0A0A0A;border-right:1px solid #DADAD2;font-family:'JetBrains Mono',ui-monospace,Consolas,monospace;font-size:0.71rem;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;white-space:nowrap;box-sizing:border-box;z-index:2;}"
+        ".tk-label-opp{border-left:4px solid #D48806;background:#F6F3EA;color:#0A0A0A;}"
+        ".tk-label-market{border-left:4px solid #0A7A3E;}"
+        ".tk-label-news{border-left:4px solid #18181B;}"
+        ".tk-dot-gold{display:inline-block;width:7px;height:7px;background:#D48806;flex-shrink:0;}"
+        ".tk-dot-green{display:inline-block;width:7px;height:7px;background:#0A7A3E;flex-shrink:0;}"
+        ".tk-dot-ink{display:inline-block;width:7px;height:7px;background:#18181B;border:1px solid #D48806;box-sizing:border-box;flex-shrink:0;}"
+        ".tk-viewport{position:relative;flex:1 1 auto;min-width:0;overflow:hidden!important;display:flex!important;align-items:center!important;-webkit-mask-image:linear-gradient(90deg,transparent 0%,#000 14px,#000 calc(100% - 14px),transparent 100%);mask-image:linear-gradient(90deg,transparent 0%,#000 14px,#000 calc(100% - 14px),transparent 100%);}"
+        ".tk-track{display:flex!important;flex-direction:row!important;align-items:center!important;height:100%;width:max-content!important;will-change:transform;}"
+        f".tk-track-opp{{animation:tk-marquee {opp_dur_s}s linear infinite;}}"
         f".tk-track-market{{animation:tk-marquee {market_dur_s}s linear infinite;}}"
         f".tk-track-news{{animation:tk-marquee {news_dur_s}s linear infinite;}}"
         ".tk-row:hover .tk-track,.tk-row:focus-within .tk-track{animation-play-state:paused!important;}"
-        ".tk-group{display:inline-flex!important;flex-direction:row!important;align-items:center!important;flex-shrink:0!important;}"
-        ".tk-item{display:inline-flex!important;align-items:center!important;gap:10px;padding:0 24px;height:54px;border-right:1px solid #E9E9E2;white-space:nowrap;font-size:0.92rem;line-height:1;cursor:default;box-sizing:border-box;}"
-        ".tk-sym{font-family:'JetBrains Mono',ui-monospace,Consolas,monospace;font-size:0.94rem;font-weight:900;color:#0A0A0A;letter-spacing:0.01em;}"
-        ".tk-price{font-family:'JetBrains Mono',ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;font-size:0.9rem;font-weight:650;color:#27272A;}"
-        ".tk-chg{font-family:'JetBrains Mono',ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;font-weight:800;font-size:0.89rem;}"
+        ".tk-group{display:inline-flex!important;flex-direction:row!important;align-items:center!important;height:100%;flex-shrink:0!important;}"
+        ".tk-item{display:inline-flex!important;align-items:center!important;gap:9px;padding:0 24px;height:100%;border-right:1px solid #ECECE5;white-space:nowrap;font-size:0.87rem;line-height:1;cursor:default;box-sizing:border-box;}"
+        ".tk-sym{font-family:'JetBrains Mono',ui-monospace,Consolas,monospace;font-size:0.90rem;font-weight:900;color:#0A0A0A;letter-spacing:0.01em;}"
+        ".tk-price{font-family:'JetBrains Mono',ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;font-size:0.86rem;font-weight:600;color:#52525B;}"
+        ".tk-sep{color:#C4C4BC;font-weight:700;}"
+        ".tk-score{font-family:'JetBrains Mono',ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;font-size:0.84rem;font-weight:850;color:#9A5200;}"
+        ".tk-score-good{color:#075C2E;}"
+        ".tk-chg{font-family:'JetBrains Mono',ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;font-weight:800;font-size:0.86rem;}"
         ".tk-chg-pos{color:#0A7A3E;}"
         ".tk-chg-neg{color:#C41230;}"
         ".tk-chg-flat{color:#52525B;}"
-        ".tk-tag{display:inline-flex!important;align-items:center!important;padding:4px 8px;font-family:'JetBrains Mono',ui-monospace,Consolas,monospace;font-size:0.7rem;font-weight:800;letter-spacing:0.04em;text-transform:uppercase;border:1px solid transparent;line-height:1.1;flex-shrink:0;}"
-        ".tk-tag-good{color:#075C2E;background:rgba(10,122,62,0.11);border-color:rgba(10,122,62,0.28);}"
-        ".tk-tag-bad{color:#9E0B24;background:rgba(196,18,48,0.09);border-color:rgba(196,18,48,0.26);}"
-        ".tk-tag-gold{color:#7A4B00;background:rgba(212,136,6,0.16);border-color:rgba(212,136,6,0.42);}"
-        ".tk-tag-warn{color:#7A4B00;background:rgba(212,136,6,0.13);border-color:rgba(154,82,0,0.30);}"
-        ".tk-tag-geo{color:#9E0B24;background:#FFF1F3;border-color:rgba(196,18,48,0.32);}"
-        ".tk-tag-neutral{color:#18181B;background:#EFEFEA;border-color:#D4D4CC;}"
-        ".tk-news-item{display:inline-flex!important;align-items:center!important;gap:11px;padding:0 26px;height:48px;border-right:1px solid #E9E9E2;white-space:nowrap;text-decoration:none!important;color:#0A0A0A!important;font-size:0.9rem;line-height:1;box-sizing:border-box;}"
+        ".tk-tag{display:inline-flex!important;align-items:center!important;padding:3px 8px;font-family:'JetBrains Mono',ui-monospace,Consolas,monospace;font-size:0.68rem;font-weight:800;letter-spacing:0.04em;text-transform:uppercase;border:1px solid transparent;border-left-width:3px;line-height:1.15;flex-shrink:0;}"
+        ".tk-tag-good{color:#075C2E;background:rgba(10,122,62,0.09);border-color:rgba(10,122,62,0.24);border-left-color:#0A7A3E;}"
+        ".tk-tag-bad{color:#9E0B24;background:rgba(196,18,48,0.08);border-color:rgba(196,18,48,0.22);border-left-color:#C41230;}"
+        ".tk-tag-gold{color:#7A4B00;background:rgba(212,136,6,0.12);border-color:rgba(212,136,6,0.34);border-left-color:#D48806;}"
+        ".tk-tag-warn{color:#7A4B00;background:rgba(212,136,6,0.11);border-color:rgba(154,82,0,0.28);border-left-color:#9A5200;}"
+        ".tk-tag-geo{color:#9E0B24;background:#FFF1F3;border-color:rgba(196,18,48,0.28);border-left-color:#C41230;}"
+        ".tk-tag-neutral{color:#18181B;background:#EFEFEA;border-color:#D4D4CC;border-left-color:#52525B;}"
+        ".tk-news-item{display:inline-flex!important;align-items:center!important;gap:10px;padding:0 26px;height:100%;border-right:1px solid #ECECE5;white-space:nowrap;text-decoration:none!important;color:#0A0A0A!important;font-size:0.87rem;line-height:1;box-sizing:border-box;}"
         ".tk-news-title{font-weight:700;color:#0A0A0A;}"
         ".tk-news-item:hover .tk-news-title{text-decoration:underline!important;text-decoration-color:#D48806!important;text-decoration-thickness:2px!important;}"
-        ".tk-news-src{font-family:'JetBrains Mono',ui-monospace,Consolas,monospace;font-size:0.76rem;font-weight:700;color:#52525B;text-transform:uppercase;letter-spacing:0.04em;}"
-        "@media (max-width:720px){.tk-label{flex:0 0 126px;font-size:0.67rem;padding:0 9px;}.tk-row-market{height:48px;}.tk-item{height:48px;font-size:0.84rem;padding:0 16px;}.tk-row-news{height:44px;}.tk-news-item{height:44px;font-size:0.84rem;padding:0 18px;}}"
+        ".tk-news-src{font-family:'JetBrains Mono',ui-monospace,Consolas,monospace;font-size:0.73rem;font-weight:700;color:#52525B;text-transform:uppercase;letter-spacing:0.04em;}"
+        "@media (max-width:720px){.tk-label{flex:0 0 124px;font-size:0.64rem;padding:0 8px;}.tk-item{font-size:0.82rem;padding:0 16px;}.tk-news-item{font-size:0.82rem;padding:0 18px;}}"
         "@media (prefers-reduced-motion:reduce){.tk-track{animation:none!important;}.tk-viewport{overflow-x:auto!important;-webkit-mask-image:none;mask-image:none;}}"
         "</style>"
     )
 
 
 def build_top_tickers_html(
+    opportunity_entries: list[OpportunityTickerEntry],
     market_entries: list[MarketTickerEntry],
     news_entries: list[NewsTickerEntry],
-) -> tuple[str, int, int]:
+) -> tuple[str, int, int, int]:
     """
-    Generuje czysty HTML (bezszwowe CSS marquee) dla obu pasków oraz wyliczone czasy pętli (s).
-    Zwraca (html_markup, market_duration_s, news_duration_s).
+    Generuje czysty HTML dla wszystkich 3 rozdzielonych pasków oraz wyliczone czasy pętli (s).
+    Zwraca: (html_markup, opp_dur_s, market_dur_s, news_dur_s).
     """
     rows_html: list[str] = []
-    m_dur = 46
-    n_dur = 64
+    o_dur = 44
+    m_dur = 44
+    n_dur = 62
 
+    # 1. Pasek okazji z całego rynku (niezależny od portfela)
+    if opportunity_entries:
+        o_items_html: list[str] = []
+        for o in opportunity_entries:
+            ico = render_crypto_icon_img(o.symbol, size=20)
+            sc_cls = "tk-score tk-score-good" if o.badge_tone == "good" else "tk-score"
+            o_items_html.append(
+                f'<span class="tk-item" title="{html.escape(o.tooltip)}">'
+                f'{ico} '
+                f'<span class="tk-sym">{html.escape(o.symbol)}</span> '
+                f'<span class="tk-price">{html.escape(_format_compact_price(o.price_usd))}</span> '
+                f'<span class="tk-sep">·</span> '
+                f'<span class="{sc_cls}">{o.score_100:.0f}/100</span> '
+                f'<span class="tk-tag tk-tag-{o.badge_tone}">{html.escape(o.badge_label)}</span>'
+                f'</span>'
+            )
+        o_group = "".join(o_items_html)
+        o_dur = max(54, int(round(len(opportunity_entries) * 7.8)))
+        rows_html.append(
+            f'<div class="tk-row tk-row-opp" aria-label="Pasek okazji z całego rynku">'
+            f'<div class="tk-label tk-label-opp"><span class="tk-dot-gold"></span><span>Okazje Rynkowe</span></div>'
+            f'<div class="tk-viewport">'
+            f'<div class="tk-track tk-track-opp">'
+            f'<div class="tk-group">{o_group}</div>'
+            f'<div class="tk-group" aria-hidden="true">{o_group}</div>'
+            f'</div></div></div>'
+        )
+
+    # 2. Pasek wzrostów i spadków śledzonych / portfelowych aktywów
     if market_entries:
         m_items_html: list[str] = []
         for entry in market_entries:
             chg_cls = "tk-chg-pos" if entry.change_24h_pct > 0.05 else ("tk-chg-neg" if entry.change_24h_pct < -0.05 else "tk-chg-flat")
             arrow = "▲" if entry.change_24h_pct > 0.05 else ("▼" if entry.change_24h_pct < -0.05 else "•")
-            ico = render_crypto_icon_img(entry.symbol, size=22)
+            ico = render_crypto_icon_img(entry.symbol, size=20)
             m_items_html.append(
                 f'<span class="tk-item" title="{html.escape(entry.tooltip)}">'
                 f'{ico} '
@@ -528,10 +497,10 @@ def build_top_tickers_html(
                 f'</span>'
             )
         m_group = "".join(m_items_html)
-        m_dur = max(40, int(round(len(market_entries) * 5.8)))
+        m_dur = max(54, int(round(len(market_entries) * 7.8)))
         rows_html.append(
-            f'<div class="tk-row tk-row-market" aria-label="Pasek okazji i zmian rynkowych">'
-            f'<div class="tk-label tk-label-market"><span class="tk-dot-gold"></span><span>Okazje &amp; Ruchy</span></div>'
+            f'<div class="tk-row tk-row-market" aria-label="Pasek wzrostów i spadków śledzonych aktywów">'
+            f'<div class="tk-label tk-label-market"><span class="tk-dot-green"></span><span>Śledzone · Ruchy</span></div>'
             f'<div class="tk-viewport">'
             f'<div class="tk-track tk-track-market">'
             f'<div class="tk-group">{m_group}</div>'
@@ -539,6 +508,7 @@ def build_top_tickers_html(
             f'</div></div></div>'
         )
 
+    # 3. Pasek najważniejszych wiadomości
     if news_entries:
         n_items_html: list[str] = []
         total_chars = 0
@@ -554,7 +524,7 @@ def build_top_tickers_html(
                 f'</a>'
             )
         n_group = "".join(n_items_html)
-        n_dur = max(56, int(round(total_chars * 0.125)))
+        n_dur = max(68, int(round(total_chars * 0.155)))
         rows_html.append(
             f'<div class="tk-row tk-row-news" aria-label="Pasek najważniejszych wiadomości">'
             f'<div class="tk-label tk-label-news"><span class="tk-dot-ink"></span><span>Top Newsy</span></div>'
@@ -566,9 +536,9 @@ def build_top_tickers_html(
         )
 
     if not rows_html:
-        return "", m_dur, n_dur
+        return "", o_dur, m_dur, n_dur
 
-    return f'<div class="tk-stack">{"".join(rows_html)}</div>', m_dur, n_dur
+    return f'<div class="tk-stack">{"".join(rows_html)}</div>', o_dur, m_dur, n_dur
 
 
 def render_top_tickers(
@@ -576,10 +546,12 @@ def render_top_tickers(
     cycle: AnalysisCycleResult | None,
     offline_mode: bool = False,
 ) -> None:
-    """Renderuje na górze strony oba samoprzewijalne paski (Okazje & Ruchy + Top Newsy)."""
+    """Renderuje na górze strony 3 rozdzielone paski: Okazje Rynkowe, Śledzone · Ruchy oraz Top Newsy."""
+    opportunities, _src = get_market_opportunities_cached(db, cycle, offline_mode=offline_mode)
+    opp_entries = build_opportunity_ticker_entries(opportunities)
     market_entries = build_market_ticker_entries(db, cycle, offline_mode=offline_mode)
     news_entries = build_news_ticker_entries(db)
-    markup, m_dur, n_dur = build_top_tickers_html(market_entries, news_entries)
+    markup, o_dur, m_dur, n_dur = build_top_tickers_html(opp_entries, market_entries, news_entries)
     if markup:
-        st.markdown(_build_ticker_css(m_dur, n_dur), unsafe_allow_html=True)
+        st.markdown(_build_ticker_css(o_dur, m_dur, n_dur), unsafe_allow_html=True)
         render_html_safe(markup)

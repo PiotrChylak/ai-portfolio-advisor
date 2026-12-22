@@ -27,17 +27,21 @@ from config import (
     SMTP_PASSWORD,
     SMTP_PORT,
     SMTP_USER,
+    get_smtp_server_config,
 )
 from ui.crypto_icons import render_email_crypto_dot
 from core.interfaces import NotificationChannel
 from core.models import (
     AlertItem,
+    AssetHolding,
     BehavioralMacroSnapshot,
     NewsItem,
     PortfolioRiskSummary,
     Recommendation,
 )
 from database.db_manager import DatabaseManager
+from modules.opportunity_scanner import MarketOpportunity, scan_market_opportunities
+from modules.sell_simulator import evaluate_position_sl_tp
 
 
 class EmailSMTPChannel(NotificationChannel):
@@ -51,6 +55,7 @@ class EmailSMTPChannel(NotificationChannel):
         password: str = SMTP_PASSWORD,
         sender: str = SMTP_FROM,
         recipient: str = ALERT_RECIPIENT_EMAIL,
+        server_managed: bool = False,
     ):
         self.host = (host or "").strip()
         self.port = int(port or 587)
@@ -58,20 +63,52 @@ class EmailSMTPChannel(NotificationChannel):
         self.password = (password or "").strip()
         self.sender = (sender or self.user or "").strip()
         self.recipient = (recipient or "").strip()
+        self.server_managed = bool(server_managed)
 
     @classmethod
     def from_db_or_env(cls, db: DatabaseManager | None, recipient_override: str = "") -> "EmailSMTPChannel":
-        """Ładuje konfigurację SMTP z bazy SQLite (ustawionej w aplikacji) z fallbackiem do .env."""
+        """
+        Ładuje konfigurację SMTP z priorytetem dla bezpiecznych sekretów po stronie serwera
+        (`.env` / zmienne środowiskowe / `st.secrets`). Gdy serwer ma skonfigurowany SMTP,
+        każdy użytkownik aplikacji może od razu wysyłać raporty po wpisaniu wyłącznie swojego adresu odbiorcy.
+        Gdy brak sekretów serwerowych, korzysta z lokalnych ustawień w SQLite.
+        """
         saved = db.get_setting("email_config", {}) if db else {}
         if not isinstance(saved, dict):
             saved = {}
-        recipient = (recipient_override or saved.get("recipient") or ALERT_RECIPIENT_EMAIL or "").strip()
-        host = (saved.get("smtp_host") or SMTP_HOST or "").strip()
-        port = int(saved.get("smtp_port") or SMTP_PORT or 587)
-        user = (saved.get("smtp_user") or SMTP_USER or "").strip()
-        password = (saved.get("smtp_password") or SMTP_PASSWORD or "").strip()
-        sender = (saved.get("smtp_from") or SMTP_FROM or user or "").strip()
-        return cls(host=host, port=port, user=user, password=password, sender=sender, recipient=recipient)
+        srv = get_smtp_server_config()
+        srv_managed = bool(srv.get("managed_by_server"))
+
+        recipient = (
+            recipient_override
+            or saved.get("recipient")
+            or str(srv.get("default_recipient") or "")
+            or ALERT_RECIPIENT_EMAIL
+            or ""
+        ).strip()
+
+        if srv_managed:
+            host = str(srv.get("host") or "").strip()
+            port = int(srv.get("port") or 587)
+            user = str(srv.get("user") or "").strip()
+            password = str(srv.get("password") or "").strip()
+            sender = str(srv.get("sender") or user).strip()
+        else:
+            host = (saved.get("smtp_host") or str(srv.get("host") or "") or SMTP_HOST or "").strip()
+            port = int(saved.get("smtp_port") or srv.get("port") or SMTP_PORT or 587)
+            user = (saved.get("smtp_user") or str(srv.get("user") or "") or SMTP_USER or "").strip()
+            password = (saved.get("smtp_password") or str(srv.get("password") or "") or SMTP_PASSWORD or "").strip()
+            sender = (saved.get("smtp_from") or str(srv.get("sender") or "") or SMTP_FROM or user or "").strip()
+
+        return cls(
+            host=host,
+            port=port,
+            user=user,
+            password=password,
+            sender=sender,
+            recipient=recipient,
+            server_managed=srv_managed,
+        )
 
     @property
     def channel_name(self) -> str:
@@ -150,6 +187,8 @@ class NotificationManager:
         portfolio_risk: PortfolioRiskSummary,
         macro: BehavioralMacroSnapshot,
         dispatch_external: bool = False,
+        holdings: list[AssetHolding] | None = None,
+        position_risk_rules: dict[str, Any] | None = None,
     ) -> list[AlertItem]:
         """Generuje alerty asynchroniczne na podstawie bieżącego cyklu analizy."""
         generated: list[AlertItem] = []
@@ -211,6 +250,20 @@ class NotificationManager:
                 )
             )
 
+        # Alerty zarządzania pozycją (opcjonalne progi Stop-Loss / Take-Profit na bazie średniej ceny zakupu)
+        if holdings:
+            sl_tp_hits = evaluate_position_sl_tp(holdings, rules=position_risk_rules)
+            for cid, trig in sl_tp_hits.items():
+                generated.append(
+                    AlertItem(
+                        severity=str(trig["severity"]),
+                        category=str(trig["status"]),
+                        asset_id=cid,
+                        title=str(trig["title"]),
+                        message=str(trig["message"]),
+                    )
+                )
+
         for alert in generated:
             self.db.save_alert(alert)
             if dispatch_external and alert.severity == "CRITICAL":
@@ -227,12 +280,18 @@ class NotificationManager:
         alerts: list[AlertItem],
         ai_summary: str = "",
         news_items: list[NewsItem] | None = None,
+        opportunities: list[MarketOpportunity] | None = None,
+        max_opportunities: int = 5,
+        holdings: list[AssetHolding] | None = None,
+        technical_signals: dict[str, Any] | None = None,
+        position_risk_rules: dict[str, Any] | None = None,
     ) -> tuple[str, str, str]:
         """
         Tworzy zwięzły, przejrzysty raport zbiorczy (Executive Digest — mobile-first max 620px):
         najważniejsze KPI (w tym Beta i PnL), komentarz Gemini AI, krytyczne alerty,
-        najważniejsze wiadomości rynkowe z oceną wpływu, czytelne karty portfela
-        oraz kompaktową tabelę Top 5 śledzonych okazji.
+        najważniejsze wiadomości rynkowe z oceną wpływu, pogłębione ale łatwe do przyswojenia karty portfela
+        (z planem działania HITL, RSI/VaR, kontekstem średniej ceny zakupu/PnL i warunkiem zmiany decyzji),
+        Top 5 potencjalnych okazji z całego rynku oraz kompaktową tabelę Top 5 śledzonych aktywów.
         """
         now_local = datetime.now().strftime("%Y-%m-%d %H:%M")
         subject = f"Raport Doradcy AI (HITL) – Portfel i Rynek Krypto [{now_local}]"
@@ -240,13 +299,39 @@ class NotificationManager:
         portfolio_recs = [r for r in recommendations if r.scope == "PORTFOLIO"]
         market_recs = [r for r in recommendations if r.scope != "PORTFOLIO"][:5]
         all_news = news_items if news_items is not None else self.db.get_news_items(limit=40)
+        holding_by_id = {h.coingecko_id: h for h in (holdings or [])}
+        tech_by_id = dict(technical_signals or {})
+        sl_tp_map = evaluate_position_sl_tp(holdings, rules=position_risk_rules) if holdings else {}
+
+        # Jeśli nie przekazano wyników skanera okazji z zewnątrz, wykonaj szybki fallback na lokalnej bazie SQLite
+        raw_opportunities: list[MarketOpportunity] = []
+        if opportunities is not None:
+            raw_opportunities = list(opportunities)
+        elif self.db is not None:
+            try:
+                port_ids = {r.coingecko_id for r in portfolio_recs}
+                raw_opportunities, _ = scan_market_opportunities(
+                    db=self.db,
+                    macro=macro,
+                    portfolio_ids=port_ids,
+                    recommendations=recommendations,
+                    offline_mode=True,
+                    max_assets=32,
+                )
+            except Exception:
+                raw_opportunities = []
+
+        # Wybierz maksymalnie Top 5 najlepszych potencjalnych okazji (bez aktywów przegrzanych)
+        top_opportunities = [
+            o for o in raw_opportunities if o.setup_kind != "OVERBOUGHT"
+        ][: max(1, int(max_opportunities))]
 
         def _clean_plain(raw: str) -> str:
             txt = html_lib.unescape(raw or "")
             txt = re.sub(r"<[^>]+>", " ", txt)
             return " ".join(txt.split())
 
-        def _parse_rationale_points(raw: str, max_lines: int = 3) -> list[tuple[str, str]]:
+        def _parse_rationale_points(raw: str, max_lines: int = 4) -> list[tuple[str, str]]:
             """Czyści tekst z surowych znaczników Markdown (**...**) i rozbija na pary (etykieta, treść)."""
             cleaned = (raw or "").replace("[GEMINI]", "").strip()
             if not cleaned:
@@ -318,6 +403,46 @@ class NotificationManager:
                 direction += " Wątek geopolityczny (wzmocniona waga GPR w matrycy ochronnej)."
             return direction
 
+        def _summarize_opportunity(o: MarketOpportunity) -> tuple[str, str]:
+            """Buduje krótkie, konkretne wyjaśnienie (1-2 zdania) dlaczego aktywo trafiło na listę okazji."""
+            if o.setup_kind == "MEAN_REVERSION":
+                reason = (
+                    f"Statystyczne dyskonto {o.drawdown_90d_pct:+.1f}% od szczytu 90D "
+                    f"(Z-Score {o.z_score_60:+.2f}σ, RSI {o.rsi_14:.1f}) z potencjałem powrotu do SMA50 "
+                    f"{o.upside_to_sma50_pct:+.1f}% i oznakami wyhamowania spadku."
+                )
+            elif o.setup_kind == "FALLING_KNIFE":
+                reason = (
+                    f"Głębokie wyprzedanie ({o.drawdown_90d_pct:+.1f}% od szczytu 90D, Z-Score {o.z_score_60:+.2f}σ, "
+                    f"RSI {o.rsi_14:.1f}), lecz impet spadkowy nadal trwa — lepiej poczekać na stabilizację "
+                    f"lub rozłożyć wejście w transzach DCA."
+                )
+            elif o.setup_kind == "BREAKOUT":
+                reason = (
+                    f"Wybicie trendowe powyżej SMA20 ze zdrowym impetem (RSI {o.rsi_14:.1f}, ADX {o.adx_14:.1f}) "
+                    f"oraz wolumenem {o.vol_ratio_20d:.2f}x średniej 20D przy dziennym ryzyku VaR {o.var_95_pct:.2f}%."
+                )
+            else:
+                reason = (
+                    f"Kandydat do obserwacji: Z-Score {o.z_score_60:+.2f}σ, RSI {o.rsi_14:.1f}, "
+                    f"dystans {o.drawdown_90d_pct:+.1f}% od szczytu 90D (potencjał powrotu do SMA50: {o.upside_to_sma50_pct:+.1f}%)."
+                )
+
+            if o.in_portfolio and o.portfolio_action in {"SPRZEDAJ", "WSTRZYMAJ SIĘ"}:
+                note = (
+                    f"Separacja od portfela: dla posiadanej pozycji Agent zaleca „{o.portfolio_action}” "
+                    f"(ochrona kapitału), natomiast tu oceniana jest atrakcyjność wejścia dla nowego kapitału."
+                )
+            elif o.direct_news_count > 0 and o.top_headline:
+                hl_clean = _clean_plain(o.top_headline)[:95]
+                src_clean = _clean_plain(o.top_headline_source) or "rynek"
+                note = f"NLP ({o.direct_news_count} wzmianek, {o.nlp_score:+.2f}): „{hl_clean}” ({src_clean})."
+            elif not o.in_portfolio and not o.in_watchlist:
+                note = f"Spoza listy śledzonych — wykryte automatycznie w skanie szerokiego rynku (tło NLP {o.nlp_score:+.2f})."
+            else:
+                note = f"Brak negatywnych szoków informacyjnych dla {o.symbol} (tło NLP {o.nlp_score:+.2f})."
+            return reason, note
+
         top_news = _select_top_news(all_news, limit=4)
 
         # Wersja tekstowa (zwięzła)
@@ -335,8 +460,25 @@ class NotificationManager:
         lines += ["", "3. REKOMENDACJE DLA PORTFELA (HITL)"]
         for r in portfolio_recs:
             flag = " [BLOKADA OCHRONNA]" if r.protective_override else ""
-            pts = _parse_rationale_points(r.rationale, max_lines=3)
-            lines.append(f"- {r.symbol}: {r.action}{flag} (pewność {int(r.confidence*100)}%, Tech {r.technical_score:+.2f}, NLP {r.sentiment_score:+.2f})")
+            pts = _parse_rationale_points(r.rationale, max_lines=4)
+            t_sig = tech_by_id.get(r.coingecko_id)
+            h_obj = holding_by_id.get(r.coingecko_id)
+            trig = sl_tp_map.get(r.coingecko_id)
+            tech_extra = ""
+            if t_sig is not None:
+                rsi_v = getattr(t_sig, "rsi", None)
+                var_v = getattr(t_sig, "var_95_daily_pct", None)
+                rsi_txt = f"RSI {rsi_v:.1f}" if rsi_v is not None else "RSI b/d"
+                var_txt = f"VaR {var_v:.2f}%" if var_v is not None else ""
+                tech_extra = f", {rsi_txt}" + (f", {var_txt}" if var_txt else "")
+            lines.append(
+                f"- {r.symbol}: {r.action}{flag} "
+                f"(pewność {int(r.confidence*100)}%, Tech {r.technical_score:+.2f}, NLP {r.sentiment_score:+.2f}{tech_extra})"
+            )
+            if h_obj is not None and h_obj.avg_buy_price and h_obj.avg_buy_price > 0 and h_obj.unrealized_pnl_pct is not None:
+                ab_fmt = f"${h_obj.avg_buy_price:,.2f}" if h_obj.avg_buy_price >= 1 else f"${h_obj.avg_buy_price:,.4f}"
+                trig_txt = f" [{trig['status']}]" if trig else ""
+                lines.append(f"  * Twoja pozycja: śr. zakup {ab_fmt} | PnL {h_obj.unrealized_pnl_pct:+.1f}%{trig_txt}")
             for lbl, body in pts:
                 lines.append(f"  * {lbl}: {body}")
 
@@ -347,12 +489,24 @@ class NotificationManager:
                 lines.append(f"- [{it.sentiment_label} {it.gpr_adjusted_score:+.2f}]{geo_tag} {_clean_plain(it.title)} ({it.source})")
                 lines.append(f"  Wpływ: {_describe_news_impact(it)}")
 
-        lines += ["", "5. TOP 5 ŚLEDZONYCH OKAZJI RYNKOWYCH"]
+        if top_opportunities:
+            lines += ["", f"5. POTENCJALNE OKAZJE RYNKOWE (TOP {len(top_opportunities)} — NIEZALEŻNIE OD PORTFELA)"]
+            for idx, o in enumerate(top_opportunities, start=1):
+                p_txt = f"${o.price_usd:,.2f}" if o.price_usd >= 1 else f"${o.price_usd:,.4f}"
+                reason, note = _summarize_opportunity(o)
+                lines.append(
+                    f"- #{idx} {o.symbol} ({o.name}) {p_txt} ({o.change_24h_pct:+.1f}% 24h) | "
+                    f"{o.verdict} | Wynik: {o.opportunity_score:.0f}/100 | RSI: {o.rsi_14:.1f} | "
+                    f"Z-Score: {o.z_score_60:+.2f}σ | NLP: {o.nlp_score:+.2f}"
+                )
+                lines.append(f"  Wyjaśnienie: {reason} {note}")
+
+        lines += ["", "6. ŚLEDZONE AKTYWA (TOP 5)"]
         for r in market_recs:
             lines.append(f"- {r.symbol}: {r.action} | Cena: ${r.current_price:,.4f} | Pewność: {int(r.confidence*100)}%")
 
         if alerts:
-            lines += ["", "6. AKTYWNE ALERTY"]
+            lines += ["", "7. AKTYWNE ALERTY"]
             for a in alerts[:3]:
                 lines.append(f"- [{a.severity}] {a.title}")
 
@@ -383,7 +537,7 @@ class NotificationManager:
                 f"border:1px solid #111111;vertical-align:middle;margin-right:8px;'></span>{text}</div>"
             )
 
-        # Karty portfela z wyraźnymi, oddzielonymi blokami uzasadnienia (zero zlanego tekstu i zero surowych **)
+        # Karty portfela z wyraźnymi, oddzielonymi blokami uzasadnienia (4 krótkie punkty + RSI/VaR + kontekst PnL/SL-TP)
         def _build_portfolio_card_html(r: Recommendation) -> str:
             badge_bg, badge_fg = _badge_colors(r.action)
             border_left = "#C41230" if r.protective_override else badge_fg
@@ -395,20 +549,108 @@ class NotificationManager:
                 else ""
             )
             price_fmt = f"${r.current_price:,.2f}" if r.current_price >= 1 else f"${r.current_price:,.4f}"
-            pts = _parse_rationale_points(r.rationale, max_lines=3)
-            rat_blocks = []
-            for idx, (lbl, body) in enumerate(pts):
-                sep = "border-top:1px solid #E5E5DF;padding-top:8px;margin-top:8px;" if idx > 0 else ""
-                lbl_col = "#9E0B24" if "blokad" in lbl.lower() else ("#A66A00" if "gemini" in lbl.lower() or "wniosek" in lbl.lower() else "#0A0A0A")
-                rat_blocks.append(
-                    f"<div style='{sep}'>"
-                    f"<div style='font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:{lbl_col};margin-bottom:3px;'>{html_lib.escape(lbl)}</div>"
-                    f"<div style='font-size:13px;line-height:1.58;color:#18181B;word-break:break-word;'>{_highlight_numbers_html(body)}</div>"
+
+            # Opcjonalny pasek kontekstu Twojej pozycji (średnia cena zakupu, PnL, alert SL/TP)
+            h_obj = holding_by_id.get(r.coingecko_id)
+            trig = sl_tp_map.get(r.coingecko_id)
+            pos_bar_html = ""
+            if h_obj is not None and h_obj.avg_buy_price and h_obj.avg_buy_price > 0 and h_obj.unrealized_pnl_pct is not None:
+                ab_fmt = f"${h_obj.avg_buy_price:,.2f}" if h_obj.avg_buy_price >= 1 else f"${h_obj.avg_buy_price:,.4f}"
+                pnl_col = "#075C2E" if h_obj.unrealized_pnl_pct >= 0 else "#C41230"
+                trig_chip = ""
+                if trig:
+                    is_sl = str(trig.get("status", "")) == "STOP_LOSS"
+                    t_bg = "#FCECEF" if is_sl else "#E8F5EE"
+                    t_fg = "#9E0B24" if is_sl else "#075C2E"
+                    t_lbl = "STOP-LOSS" if is_sl else "TAKE-PROFIT"
+                    trig_chip = (
+                        f"<span style='display:inline-block;margin-left:8px;padding:1px 6px;background:{t_bg};"
+                        f"color:{t_fg};border:1px solid {t_fg};font-size:9.5px;font-weight:800;letter-spacing:0.04em;'>{t_lbl}</span>"
+                    )
+                pos_bar_html = (
+                    f"<div style='margin-top:8px;padding:6px 10px;background:#F4F4EE;border:1px solid #C9C9C2;"
+                    f"font-family:Consolas,Menlo,monospace;font-size:11.5px;color:#18181B;'>"
+                    f"Twoja pozycja: śr. zakup <strong style='color:#0A0A0A;'>{ab_fmt}</strong> · "
+                    f"PnL <strong style='color:{pnl_col};'>{h_obj.unrealized_pnl_pct:+.1f}%</strong>{trig_chip}"
                     f"</div>"
                 )
+
+            pts = _parse_rationale_points(r.rationale, max_lines=4)
+            rat_blocks = []
+            for idx, (lbl, body) in enumerate(pts):
+                low_lbl = lbl.lower()
+                is_plan = idx == 0 or "plan" in low_lbl or "wniosek" in low_lbl or "blokad" in low_lbl
+                is_trigger = "zmieni" in low_lbl or "warunek" in low_lbl
+                if is_plan:
+                    box_bg = "#FCECEF" if ("blokad" in low_lbl or r.protective_override) else "#FBF9F2"
+                    box_bdr = "#C41230" if ("blokad" in low_lbl or r.protective_override) else "#D48806"
+                    lbl_col = "#9E0B24" if ("blokad" in low_lbl or r.protective_override) else "#8A5600"
+                    rat_blocks.append(
+                        f"<div style='padding:9px 11px;background:{box_bg};border:1px solid #DCDCD4;border-left:4px solid {box_bdr};margin-bottom:8px;'>"
+                        f"<div style='font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:{lbl_col};margin-bottom:3px;'>{html_lib.escape(lbl)}</div>"
+                        f"<div style='font-size:13px;line-height:1.56;color:#0A0A0A;word-break:break-word;'>{_highlight_numbers_html(body)}</div>"
+                        f"</div>"
+                    )
+                elif is_trigger:
+                    rat_blocks.append(
+                        f"<div style='border-top:1px dashed #C9C9C2;padding-top:8px;margin-top:8px;'>"
+                        f"<div style='font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:#0E7490;margin-bottom:2px;'>{html_lib.escape(lbl)}</div>"
+                        f"<div style='font-size:12.5px;line-height:1.52;color:#3F3F46;word-break:break-word;'>{_highlight_numbers_html(body)}</div>"
+                        f"</div>"
+                    )
+                else:
+                    sep = "border-top:1px solid #E5E5DF;padding-top:8px;margin-top:8px;" if idx > 1 else "padding-top:2px;"
+                    rat_blocks.append(
+                        f"<div style='{sep}'>"
+                        f"<div style='font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:#0A0A0A;margin-bottom:3px;'>{html_lib.escape(lbl)}</div>"
+                        f"<div style='font-size:12.8px;line-height:1.56;color:#18181B;word-break:break-word;'>{_highlight_numbers_html(body)}</div>"
+                        f"</div>"
+                    )
             formatted_rat = "".join(rat_blocks)
             tech_col = _score_color(r.technical_score)
             nlp_col = _score_color(r.sentiment_score)
+
+            # Pasek 4 (lub 3) kluczowych liczb: Pewność | Technika | NLP (GPR) | RSI / VaR 1D
+            t_sig = tech_by_id.get(r.coingecko_id)
+            if t_sig is not None:
+                rsi_v = getattr(t_sig, "rsi", None)
+                var_v = getattr(t_sig, "var_95_daily_pct", 0.0) or 0.0
+                rsi_txt = f"{rsi_v:.0f}" if rsi_v is not None else "—"
+                rv_col = "#075C2E" if (rsi_v is not None and rsi_v <= 32) else ("#C41230" if (rsi_v is not None and rsi_v >= 70) or var_v >= 5.0 else "#0A0A0A")
+                metrics_cells = (
+                    f"      <td width='23%' style='padding:7px 8px;border-right:1px solid #C9C9C2;'>"
+                    f"        <div style='font-size:9px;text-transform:uppercase;letter-spacing:0.05em;color:#3F3F46;font-weight:700;'>Pewność</div>"
+                    f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13px;font-weight:800;color:#0A0A0A;margin-top:2px;'>{int(r.confidence * 100)}%</div>"
+                    f"      </td>"
+                    f"      <td width='24%' style='padding:7px 8px;border-right:1px solid #C9C9C2;'>"
+                    f"        <div style='font-size:9px;text-transform:uppercase;letter-spacing:0.05em;color:#3F3F46;font-weight:700;'>Technika</div>"
+                    f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13px;font-weight:800;color:{tech_col};margin-top:2px;'>{r.technical_score:+.2f}</div>"
+                    f"      </td>"
+                    f"      <td width='24%' style='padding:7px 8px;border-right:1px solid #C9C9C2;'>"
+                    f"        <div style='font-size:9px;text-transform:uppercase;letter-spacing:0.05em;color:#3F3F46;font-weight:700;'>NLP (GPR)</div>"
+                    f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13px;font-weight:800;color:{nlp_col};margin-top:2px;'>{r.sentiment_score:+.2f}</div>"
+                    f"      </td>"
+                    f"      <td width='29%' style='padding:7px 8px;'>"
+                    f"        <div style='font-size:9px;text-transform:uppercase;letter-spacing:0.05em;color:#3F3F46;font-weight:700;'>RSI / VaR 1D</div>"
+                    f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13px;font-weight:800;color:{rv_col};margin-top:2px;'>{rsi_txt} / {var_v:.1f}%</div>"
+                    f"      </td>"
+                )
+            else:
+                metrics_cells = (
+                    f"      <td width='33%' style='padding:7px 9px;border-right:1px solid #C9C9C2;'>"
+                    f"        <div style='font-size:9.5px;text-transform:uppercase;letter-spacing:0.06em;color:#3F3F46;font-weight:700;'>Pewność</div>"
+                    f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13.5px;font-weight:800;color:#0A0A0A;margin-top:2px;'>{int(r.confidence * 100)}%</div>"
+                    f"      </td>"
+                    f"      <td width='33%' style='padding:7px 9px;border-right:1px solid #C9C9C2;'>"
+                    f"        <div style='font-size:9.5px;text-transform:uppercase;letter-spacing:0.06em;color:#3F3F46;font-weight:700;'>Technika</div>"
+                    f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13.5px;font-weight:800;color:{tech_col};margin-top:2px;'>{r.technical_score:+.2f}</div>"
+                    f"      </td>"
+                    f"      <td width='34%' style='padding:7px 9px;'>"
+                    f"        <div style='font-size:9.5px;text-transform:uppercase;letter-spacing:0.06em;color:#3F3F46;font-weight:700;'>NLP (GPR)</div>"
+                    f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13.5px;font-weight:800;color:{nlp_col};margin-top:2px;'>{r.sentiment_score:+.2f}</div>"
+                    f"      </td>"
+                )
+
             return (
                 f"<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
                 f"style='width:100%;border-collapse:collapse;background:#FFFFFF;border:1px solid #111111;"
@@ -430,23 +672,11 @@ class NotificationManager:
                 f"  </table>"
                 f"  <table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
                 f"  style='width:100%;border-collapse:collapse;margin-top:10px;background:#F8F8F5;border:1px solid #C9C9C2;'>"
-                f"    <tr>"
-                f"      <td width='33%' style='padding:7px 9px;border-right:1px solid #C9C9C2;'>"
-                f"        <div style='font-size:9.5px;text-transform:uppercase;letter-spacing:0.06em;color:#3F3F46;font-weight:700;'>Pewność</div>"
-                f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13.5px;font-weight:800;color:#0A0A0A;margin-top:2px;'>{int(r.confidence * 100)}%</div>"
-                f"      </td>"
-                f"      <td width='33%' style='padding:7px 9px;border-right:1px solid #C9C9C2;'>"
-                f"        <div style='font-size:9.5px;text-transform:uppercase;letter-spacing:0.06em;color:#3F3F46;font-weight:700;'>Technika</div>"
-                f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13.5px;font-weight:800;color:{tech_col};margin-top:2px;'>{r.technical_score:+.2f}</div>"
-                f"      </td>"
-                f"      <td width='34%' style='padding:7px 9px;'>"
-                f"        <div style='font-size:9.5px;text-transform:uppercase;letter-spacing:0.06em;color:#3F3F46;font-weight:700;'>NLP (GPR)</div>"
-                f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13.5px;font-weight:800;color:{nlp_col};margin-top:2px;'>{r.sentiment_score:+.2f}</div>"
-                f"      </td>"
-                f"    </tr>"
+                f"    <tr>{metrics_cells}</tr>"
                 f"  </table>"
+                f"  {pos_bar_html}"
                 f"  {override_banner}"
-                f"  <div style='margin-top:11px;'>{formatted_rat}</div>"
+                f"  <div style='margin-top:10px;'>{formatted_rat}</div>"
                 f"</td></tr></table>"
             )
 
@@ -524,6 +754,105 @@ class NotificationManager:
                 _sec_title_html("Najważniejsze wiadomości i ich wpływ na rynek")
                 + brief_strip
                 + "".join(news_cards)
+            )
+
+        # Sekcja Top 5 potencjalnych okazji z całego rynku (w separacji od stanu portfela)
+        def _opp_tone_colors(tone: str) -> tuple[str, str, str]:
+            return {
+                "good": ("#E8F5EE", "#075C2E", "#075C2E"),
+                "gold": ("#FBF2E1", "#7A4B00", "#D48806"),
+                "warn": ("#FBF2E1", "#8A4B00", "#D97706"),
+                "bad": ("#FCECEF", "#9E0B24", "#C41230"),
+            }.get(tone, ("#EFEFEA", "#18181B", "#3F3F46"))
+
+        opportunities_section_html = ""
+        if top_opportunities:
+            opp_cards: list[str] = []
+            for rank, o in enumerate(top_opportunities, start=1):
+                o_bg, o_fg, o_bar = _opp_tone_colors(o.tone)
+                p_fmt = f"${o.price_usd:,.2f}" if o.price_usd >= 1 else f"${o.price_usd:,.4f}"
+                chg_col = "#075C2E" if o.change_24h_pct >= 0 else "#C41230"
+                nlp_col = _score_color(o.nlp_score)
+                rsi_col = "#075C2E" if o.rsi_14 <= 35 else ("#C41230" if o.rsi_14 >= 72 else "#0A0A0A")
+                reason_txt, note_txt = _summarize_opportunity(o)
+                third_lbl = "Wolumen" if o.setup_kind == "BREAKOUT" else "Z-Score 60D"
+                third_val = f"{o.vol_ratio_20d:.2f}x" if o.setup_kind == "BREAKOUT" else f"{o.z_score_60:+.2f}σ"
+                third_col = "#075C2E" if (o.setup_kind == "BREAKOUT" and o.vol_ratio_20d >= 1.2) or (o.setup_kind != "BREAKOUT" and o.z_score_60 <= -1.2) else "#0A0A0A"
+                extra_tag = (
+                    "<span style='display:inline-block;margin-left:6px;padding:1px 5px;background:#EFEFEA;"
+                    "border:1px solid #C9C9C2;font-size:9.5px;font-weight:700;color:#3F3F46;text-transform:uppercase;'>W portfelu</span>"
+                    if o.in_portfolio
+                    else (
+                        "<span style='display:inline-block;margin-left:6px;padding:1px 5px;background:#EFEFEA;"
+                        "border:1px solid #C9C9C2;font-size:9.5px;font-weight:700;color:#3F3F46;text-transform:uppercase;'>Śledzone</span>"
+                        if o.in_watchlist
+                        else "<span style='display:inline-block;margin-left:6px;padding:1px 5px;background:#FBF2E1;"
+                        "border:1px solid #D48806;font-size:9.5px;font-weight:800;color:#7A4B00;text-transform:uppercase;'>Szeroki rynek</span>"
+                    )
+                )
+                opp_cards.append(
+                    f"<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+                    f"style='width:100%;border-collapse:collapse;background:#FFFFFF;border:1px solid #111111;"
+                    f"border-left:5px solid {o_bar};margin-bottom:11px;'>"
+                    f"<tr><td style='padding:11px 13px;'>"
+                    f"  <table role='presentation' width='100%' cellpadding='0' cellspacing='0' style='width:100%;border-collapse:collapse;'>"
+                    f"    <tr>"
+                    f"      <td style='vertical-align:middle;text-align:left;'>"
+                    f"        <span style='display:inline-block;background:#111111;color:#FFFFFF;font-family:Consolas,Menlo,monospace;"
+                    f"        font-size:10.5px;font-weight:800;padding:1px 5px;margin-right:6px;vertical-align:middle;'>#{rank}</span>"
+                    f"        {render_email_crypto_dot(o.symbol)}"
+                    f"        <span style='font-family:Consolas,Menlo,monospace;font-size:15px;font-weight:900;color:#0A0A0A;vertical-align:middle;'>{html_lib.escape(o.symbol)}</span>"
+                    f"        <span style='font-family:Consolas,Menlo,monospace;font-size:12.5px;font-weight:700;color:#3F3F46;margin-left:6px;vertical-align:middle;'>{p_fmt}</span>"
+                    f"        <span style='font-family:Consolas,Menlo,monospace;font-size:11.5px;font-weight:800;color:{chg_col};margin-left:5px;vertical-align:middle;'>{o.change_24h_pct:+.1f}%</span>"
+                    f"        {extra_tag}"
+                    f"      </td>"
+                    f"      <td style='vertical-align:middle;text-align:right;'>"
+                    f"        <span style='display:inline-block;background:{o_bg};color:{o_fg};border:1px solid {o_fg};"
+                    f"        border-left:4px solid {o_fg};padding:2px 7px;font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:0.04em;'>{html_lib.escape(o.verdict)}</span>"
+                    f"      </td>"
+                    f"    </tr>"
+                    f"  </table>"
+                    f"  <table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+                    f"  style='width:100%;border-collapse:collapse;margin-top:8px;background:#F8F8F5;border:1px solid #C9C9C2;'>"
+                    f"    <tr>"
+                    f"      <td width='25%' style='padding:6px 8px;border-right:1px solid #C9C9C2;'>"
+                    f"        <div style='font-size:9px;text-transform:uppercase;letter-spacing:0.05em;color:#3F3F46;font-weight:700;'>Wynik</div>"
+                    f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13px;font-weight:900;color:{o_fg};margin-top:1px;'>{o.opportunity_score:.0f}/100</div>"
+                    f"      </td>"
+                    f"      <td width='25%' style='padding:6px 8px;border-right:1px solid #C9C9C2;'>"
+                    f"        <div style='font-size:9px;text-transform:uppercase;letter-spacing:0.05em;color:#3F3F46;font-weight:700;'>RSI(14)</div>"
+                    f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13px;font-weight:800;color:{rsi_col};margin-top:1px;'>{o.rsi_14:.1f}</div>"
+                    f"      </td>"
+                    f"      <td width='25%' style='padding:6px 8px;border-right:1px solid #C9C9C2;'>"
+                    f"        <div style='font-size:9px;text-transform:uppercase;letter-spacing:0.05em;color:#3F3F46;font-weight:700;'>{third_lbl}</div>"
+                    f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13px;font-weight:800;color:{third_col};margin-top:1px;'>{third_val}</div>"
+                    f"      </td>"
+                    f"      <td width='25%' style='padding:6px 8px;'>"
+                    f"        <div style='font-size:9px;text-transform:uppercase;letter-spacing:0.05em;color:#3F3F46;font-weight:700;'>NLP (GPR)</div>"
+                    f"        <div style='font-family:Consolas,Menlo,monospace;font-size:13px;font-weight:800;color:{nlp_col};margin-top:1px;'>{o.nlp_score:+.2f}</div>"
+                    f"      </td>"
+                    f"    </tr>"
+                    f"  </table>"
+                    f"  <div style='margin-top:9px;font-size:12.5px;line-height:1.54;color:#18181B;word-break:break-word;'>"
+                    f"    <strong style='color:#0A0A0A;text-transform:uppercase;font-size:10px;letter-spacing:0.05em;'>Dlaczego okazja:</strong> "
+                    f"    {_highlight_numbers_html(reason_txt)}"
+                    f"  </div>"
+                    f"  <div style='margin-top:5px;padding-top:5px;border-top:1px dashed #D4D4CC;font-size:11.5px;line-height:1.48;color:#3F3F46;word-break:break-word;'>"
+                    f"    {_highlight_numbers_html(note_txt)}"
+                    f"  </div>"
+                    f"</td></tr></table>"
+                )
+            opp_intro = (
+                "<div style='margin-bottom:10px;padding:7px 10px;background:#F8F8F5;border:1px solid #C9C9C2;"
+                "font-size:11.5px;line-height:1.45;color:#3F3F46;'>"
+                "Skan szerokiego rynku <strong style='color:#0A0A0A;'>w separacji od obecnego portfela</strong> "
+                "(Z-Score 60D, RSI, wybicie trendowe + filtr NLP/GPR). Ocena punktu wejścia dla nowego kapitału."
+                "</div>"
+            )
+            opportunities_section_html = (
+                _sec_title_html(f"Potencjalne okazje rynkowe (Top {len(top_opportunities)})", accent="#075C2E")
+                + opp_intro
+                + "".join(opp_cards)
             )
 
         # Kompaktowa tabela Top 5 śledzonych okazji (zebra striping + pogrubione liczby + kolorowe sygnały)
@@ -662,6 +991,8 @@ class NotificationManager:
               {_sec_title_html("Rekomendacje dla portfela")}
               {portfolio_cards_html}
 
+              {opportunities_section_html}
+
               {_sec_title_html("Śledzone aktywa (Top 5)")}
               {market_table_html}
 
@@ -688,6 +1019,10 @@ class NotificationManager:
         send_external: bool = True,
         ai_summary: str = "",
         news_items: list[NewsItem] | None = None,
+        opportunities: list[MarketOpportunity] | None = None,
+        holdings: list[AssetHolding] | None = None,
+        technical_signals: dict[str, Any] | None = None,
+        position_risk_rules: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Tworzy raport, archiwizuje w bazie SQLite i opcjonalnie wysyła na wpisany e-mail."""
         subject, html_body, text_body = self.build_digest_report(
@@ -697,6 +1032,10 @@ class NotificationManager:
             alerts,
             ai_summary=ai_summary,
             news_items=news_items,
+            opportunities=opportunities,
+            holdings=holdings,
+            technical_signals=technical_signals,
+            position_risk_rules=position_risk_rules,
         )
         statuses = []
         any_sent = False

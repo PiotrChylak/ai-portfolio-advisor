@@ -5,16 +5,20 @@ Strojenie Matrycy Decyzyjnej oraz Audyt decyzji HITL.
 
 from __future__ import annotations
 
+import time
+
 import pandas as pd
 import streamlit as st
 
 from agents.brain import AnalysisCycleResult
-from config import ALERT_RECIPIENT_EMAIL, REPORT_TIMES, SMTP_HOST, SMTP_PORT, SMTP_USER
+from config import ALERT_RECIPIENT_EMAIL, REPORT_TIMES, get_smtp_server_config
 from core.models import DecisionConfig
 from database.db_manager import DatabaseManager
 from modules.notifier import EmailSMTPChannel, NotificationManager
 from ui.crypto_icons import get_crypto_icon_data_uri
+from ui.guides_dialogs import open_integrations_config_dialog
 from ui.styles import HITL_LABELS, render_help_popover, render_kpi_card, style_signals_dataframe
+from ui.view_opportunities import get_market_opportunities_cached
 
 
 def _wrap_report_html_for_preview(raw_html: str) -> str:
@@ -39,53 +43,84 @@ def _wrap_report_html_for_preview(raw_html: str) -> str:
 </html>"""
 
 
-def render_reports_and_settings_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None) -> None:
+def render_reports_and_settings_tab(
+    db: DatabaseManager,
+    cycle: AnalysisCycleResult | None,
+    offline_mode: bool = False,
+) -> None:
     sub_rep, sub_cfg, sub_audit = st.tabs([
-        ":material/mail: Raporty i E-mail",
-        ":material/sliders: Reguły Matrycy Decyzyjnej",
-        ":material/history: Audyt decyzji HITL",
+        ":material/mail: Raporty i e-mail",
+        ":material/sliders: Reguły decyzji",
+        ":material/history: Dziennik decyzji",
     ])
 
     # ------------------------------------------------------------------
-    # Podzakładka 1: Raporty zbiorcze i wysyłka na e-mail wpisywany w aplikacji
+    # Podzakładka 1: Raporty zbiorcze i wysyłka na wpisany e-mail odbiorcy
+    # (konfiguracja serwera SMTP przeniesiona bezpiecznie do panelu bocznego / Secrets)
     # ------------------------------------------------------------------
     with sub_rep:
         saved_email_cfg = db.get_setting("email_config", {})
         if not isinstance(saved_email_cfg, dict):
             saved_email_cfg = {}
 
-        current_recipient = str(saved_email_cfg.get("recipient") or ALERT_RECIPIENT_EMAIL or "")
-        smtp_ch = EmailSMTPChannel.from_db_or_env(db)
+        srv_smtp = get_smtp_server_config()
+        current_recipient = str(
+            saved_email_cfg.get("recipient")
+            or srv_smtp.get("default_recipient")
+            or ALERT_RECIPIENT_EMAIL
+            or ""
+        )
+        smtp_ch = EmailSMTPChannel.from_db_or_env(db, recipient_override=current_recipient)
+        smtp_transport_ready = bool(smtp_ch.host and smtp_ch.user and smtp_ch.password)
 
         c1, c2, c3 = st.columns(3, gap="medium")
         with c1:
-            render_kpi_card("Harmonogram (worker.py)", " / ".join(REPORT_TIMES), "Dwa raporty zbiorcze dziennie")
+            render_kpi_card("Harmonogram raportów", " / ".join(REPORT_TIMES), "Dwa raporty zbiorcze dziennie")
         with c2:
             render_kpi_card(
                 "Odbiorca e-mail",
                 current_recipient if current_recipient else "Nie wpisano",
-                "Wpisz adres poniżej, aby wysyłać raporty",
+                "Wpisz swój adres poniżej, aby otrzymać raport",
                 tone="good" if current_recipient else "warn",
             )
         with c3:
-            render_kpi_card(
-                "Wysyłka SMTP",
-                "Gotowa " if smtp_ch.is_configured() else "Wymaga danych SMTP",
-                f"Serwer: {smtp_ch.host}" if smtp_ch.host else "Uzupełnij serwer i hasło aplikacji poniżej",
-                tone="good" if smtp_ch.is_configured() else "neutral",
-            )
+            if smtp_ch.server_managed:
+                smtp_val = "Gotowa"
+                smtp_sub = "Skonfigurowana przez serwer — działa od razu"
+                smtp_tone = "good"
+            elif smtp_transport_ready:
+                smtp_val = "Gotowa"
+                smtp_sub = "Konfiguracja zapisana lokalnie"
+                smtp_tone = "good"
+            else:
+                smtp_val = "Archiwum lokalne"
+                smtp_sub = "Wysyłkę e-mail włączysz w panelu bocznym"
+                smtp_tone = "neutral"
+            render_kpi_card("Wysyłka e-mail", smtp_val, smtp_sub, tone=smtp_tone)
 
         st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
 
-        # Formularz adresu e-mail bezpośrednio w aplikacji
+        # Czysty formularz — użytkownik wpisuje WYŁĄCZNIE swój adres e-mail odbiorcy
         with st.container(border=True):
-            st.markdown("##### Wysyłka raportów i alertów na Twój e-mail")
+            hdr_em, hdr_cfg = st.columns([3.4, 1.3], vertical_alignment="center")
+            with hdr_em:
+                st.markdown("##### Wysyłka raportu Executive Digest na Twój e-mail")
+            with hdr_cfg:
+                if not smtp_ch.server_managed and st.button(
+                    "Konfiguracja SMTP",
+                    icon=":material/settings:",
+                    width="stretch",
+                    key="rep_open_smtp_modal",
+                    help="Otwiera ustawienia AI i serwera wysyłkowego (dostępne też w panelu bocznym).",
+                ):
+                    open_integrations_config_dialog(db)
+
             em_col, btn_col = st.columns([3.2, 1.2])
             with em_col:
                 recipient_input = st.text_input(
                     "Adres e-mail odbiorcy",
                     value=current_recipient,
-                    placeholder="np. twoj.email@gmail.com",
+                    placeholder="Wpisz swój e-mail, np. jan.kowalski@gmail.com",
                     label_visibility="collapsed",
                 ).strip()
             with btn_col:
@@ -96,37 +131,16 @@ def render_reports_and_settings_tab(db: DatabaseManager, cycle: AnalysisCycleRes
                     st.success(f"Zapisano adres odbiorcy: {recipient_input}" if recipient_input else "Wyczyszczono adres odbiorcy.")
                     st.rerun()
 
-            with st.expander("Ustawienia serwera wysyłkowego SMTP (Gmail / Outlook / własny)", expanded=not smtp_ch.is_configured(), icon=":material/tune:"):
-                st.caption(
-                    "Dla Gmaila wpisz host `smtp.gmail.com`, port `587`, swój adres Gmail oraz **16-znakowe Hasło Aplikacji Google** "
-                    "(Konto Google → Bezpieczeństwo → Weryfikacja dwuetapowa → Hasła do aplikacji). Dane możesz też wpisać w pliku `.env`."
-                )
-                with st.form("smtp_settings_form"):
-                    s1, s2 = st.columns([2.2, 1.0])
-                    s_host = s1.text_input("Serwer SMTP", value=str(saved_email_cfg.get("smtp_host") or SMTP_HOST or "smtp.gmail.com"))
-                    s_port = s2.number_input("Port (STARTTLS)", min_value=1, max_value=65535, value=int(saved_email_cfg.get("smtp_port") or SMTP_PORT or 587))
-                    s3, s4 = st.columns(2)
-                    s_user = s3.text_input("Login / adres nadawcy SMTP", value=str(saved_email_cfg.get("smtp_user") or SMTP_USER or recipient_input))
-                    s_pass = s4.text_input("Hasło aplikacji SMTP", value=str(saved_email_cfg.get("smtp_password") or ""), type="password")
-                    if st.form_submit_button("Zapisz konfigurację SMTP", icon=":material/save:", width="stretch"):
-                        updated = dict(saved_email_cfg)
-                        updated.update({
-                            "recipient": recipient_input or current_recipient,
-                            "smtp_host": s_host.strip(),
-                            "smtp_port": int(s_port),
-                            "smtp_user": s_user.strip(),
-                            "smtp_from": s_user.strip(),
-                            "smtp_password": s_pass.strip(),
-                        })
-                        db.save_setting("email_config", updated)
-                        st.success("Zapisano konfigurację SMTP.")
-                        st.rerun()
+            if smtp_ch.server_managed:
+                st.caption("Wysyłka raportów jest gotowa — wpisz swój adres e-mail i kliknij **Wygeneruj i wyślij**.")
+            elif not smtp_transport_ready:
+                st.caption("Podgląd raportu oraz pobieranie HTML i TXT działają zawsze. Wysyłkę e-mail możesz włączyć w panelu bocznym.")
 
         st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
 
         b1, b2 = st.columns(2)
         with b1:
-            gen_local = st.button("Wygeneruj podgląd raportu (archiwum)", icon=":material/mail:", width="stretch", disabled=cycle is None)
+            gen_local = st.button("Wygeneruj podgląd raportu", icon=":material/mail:", width="stretch", disabled=cycle is None)
         with b2:
             gen_send = st.button(
                 f"Wygeneruj i wyślij na {recipient_input or 'wpisany e-mail'}",
@@ -137,27 +151,46 @@ def render_reports_and_settings_tab(db: DatabaseManager, cycle: AnalysisCycleRes
             )
 
         if (gen_local or gen_send) and cycle is not None:
-            if recipient_input and recipient_input != current_recipient:
-                updated = dict(saved_email_cfg)
-                updated["recipient"] = recipient_input
-                db.save_setting("email_config", updated)
-
-            notifier = NotificationManager(db=db, recipient_override=recipient_input)
-            info = notifier.generate_and_dispatch_report(
-                portfolio_risk=cycle.portfolio_risk,
-                macro=cycle.macro_snapshot,
-                recommendations=cycle.recommendations,
-                alerts=cycle.new_alerts,
-                report_type="MANUAL",
-                send_external=gen_send,
-                ai_summary=getattr(cycle, "portfolio_ai_summary", ""),
-            )
-            if info["delivery_status"] == "SENT":
-                st.success(f"Wysłano raport #{info['report_id']} na adres **{recipient_input}**!")
-            elif gen_send:
-                st.warning(f"Zapisano raport #{info['report_id']} w archiwum. " + " ".join(info["channel_messages"]))
+            # Prosta ochrona anty-spamowa (20 s przerwy między kolejnymi wysyłkami e-mail w jednej sesji)
+            cooldown_sec = 20
+            last_sent = float(st.session_state.get("last_email_sent_ts", 0.0) or 0.0)
+            elapsed = time.time() - last_sent
+            if gen_send and smtp_transport_ready and last_sent > 0 and elapsed < cooldown_sec:
+                wait_left = int(cooldown_sec - elapsed) + 1
+                st.warning(f"Ochrona przed wielokrotnym wysłaniem: odczekaj jeszcze **{wait_left} s** przed wysłaniem kolejnego e-maila.")
+                gen_send = False
             else:
-                st.success(f"Zapisano raport #{info['report_id']} w archiwum lokalnym.")
+                if recipient_input and recipient_input != current_recipient:
+                    updated = dict(saved_email_cfg)
+                    updated["recipient"] = recipient_input
+                    db.save_setting("email_config", updated)
+
+                notifier = NotificationManager(db=db, recipient_override=recipient_input)
+                with st.spinner("Przygotowywanie raportu (w tym Top 5 okazji rynkowych)..."):
+                    try:
+                        market_opps, _ = get_market_opportunities_cached(db, cycle, offline_mode=offline_mode)
+                    except Exception:
+                        market_opps = None
+                    info = notifier.generate_and_dispatch_report(
+                        portfolio_risk=cycle.portfolio_risk,
+                        macro=cycle.macro_snapshot,
+                        recommendations=cycle.recommendations,
+                        alerts=cycle.new_alerts,
+                        report_type="MANUAL",
+                        send_external=gen_send,
+                        ai_summary=getattr(cycle, "portfolio_ai_summary", ""),
+                        opportunities=market_opps,
+                        holdings=cycle.holdings,
+                        technical_signals=cycle.technical_signals,
+                        position_risk_rules=db.get_setting("position_risk_rules", None),
+                    )
+                if info["delivery_status"] == "SENT":
+                    st.session_state["last_email_sent_ts"] = time.time()
+                    st.success(f"Wysłano raport #{info['report_id']} na adres **{recipient_input}**!")
+                elif gen_send:
+                    st.warning(f"Zapisano raport #{info['report_id']} w archiwum. " + " ".join(info["channel_messages"]))
+                else:
+                    st.success(f"Zapisano raport #{info['report_id']} w archiwum lokalnym.")
 
         reports = db.get_reports(limit=8)
         if reports:
@@ -168,11 +201,11 @@ def render_reports_and_settings_tab(db: DatabaseManager, cycle: AnalysisCycleRes
                 st_badge = ":green-badge[Wysłany]" if is_sent else ":gray-badge[Archiwum]"
                 with st.expander(f"**#{rep['id']}**  ·  {rep['subject']}  ·  {st_badge}", expanded=False, icon=":material/mail:"):
                     st.caption(f"Status dostarczenia: `{rep['delivery_status']}`")
-                    st.components.v1.html(_wrap_report_html_for_preview(rep["html_body"]), height=560, scrolling=True)
+                    st.components.v1.html(_wrap_report_html_for_preview(rep["html_body"]), height=660, scrolling=True)
                     d1, d2 = st.columns(2)
                     with d1:
                         st.download_button(
-                            "Pobierz raport (HTML)",
+                            "Pobierz raport · HTML",
                             icon=":material/download:",
                             data=_wrap_report_html_for_preview(rep["html_body"]).encode("utf-8"),
                             file_name=f"raport_ai_{rep['id']}.html",
@@ -182,7 +215,7 @@ def render_reports_and_settings_tab(db: DatabaseManager, cycle: AnalysisCycleRes
                         )
                     with d2:
                         st.download_button(
-                            "Pobierz raport (TXT)",
+                            "Pobierz raport · TXT",
                             icon=":material/download:",
                             data=rep["text_body"].encode("utf-8"),
                             file_name=f"raport_ai_{rep['id']}.txt",
@@ -199,7 +232,7 @@ def render_reports_and_settings_tab(db: DatabaseManager, cycle: AnalysisCycleRes
     with sub_cfg:
         cfg_h1, cfg_h2 = st.columns([3.5, 1.2])
         with cfg_h1:
-            st.caption("Zmiany zapisywane są w bazie SQLite i od razu wpływają na decyzje Agenta oraz Backtesting.")
+            st.caption("Zmiany zapisywane są lokalnie i od razu wpływają na decyzje Agenta oraz wyniki Backtestu.")
         with cfg_h2:
             render_help_popover(
                 ["combined_score", "protective_override", "strong_confirmation", "var_95", "hhi", "gpr"],

@@ -1,0 +1,570 @@
+"""
+Ustrukturyzowane okna instruktażowe i konfiguracyjne dostępne bezpośrednio z panelu bocznego (sidebar):
+  1) Ogólna instrukcja korzystania z aplikacji (krok po kroku, mapa zakładek, podpięcie AI/E-mail i hostingu, HITL),
+  2) Przewodnik metodologiczny do pisania pracy magisterskiej (część teoretyczna, architektura,
+     badania ilościowe i ekonometryczne, badania UX/XAI/HITL oraz ograniczenia),
+  3) Bezpieczna konfiguracja AI (Gemini) i Poczty E-mail (SMTP) — wspierająca tryb Zero-Config
+     poprzez sekrety po stronie serwera (.env / st.secrets / zmienne środowiskowe hostingu).
+"""
+
+from __future__ import annotations
+
+import html as html_lib
+import re
+from typing import Any
+
+import streamlit as st
+
+from config import (
+    get_gemini_api_key,
+    get_smtp_server_config,
+    is_gemini_server_managed,
+)
+from database.db_manager import DatabaseManager
+from modules.notifier import EmailSMTPChannel
+from ui.styles import render_html_safe, render_kpi_card
+
+
+HOSTING_SECRETS_TOML_EXAMPLE = """# Wklej w Streamlit Community Cloud → Settings → Secrets
+# (lub ustaw jako zmienne środowiskowe w Cloud Run / Render / lokalnym pliku Agent/.env)
+# NIGDY nie wpisuj kluczy ani haseł bezpośrednio w kodzie w repozytorium GitHub!
+
+GEMINI_API_KEY = "AIzaSy...twoj_klucz_gemini..."
+
+# Wysyłka raportów e-mail (np. dedykowane konto Gmail + 16-znakowe Hasło Aplikacji Google)
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = "587"
+SMTP_USER = "twoj.doradca.ai@gmail.com"
+SMTP_PASSWORD = "xxxx xxxx xxxx xxxx"
+SMTP_FROM = "twoj.doradca.ai@gmail.com"
+"""
+
+
+def _format_inline_html(text: str) -> str:
+    """Bezpiecznie escapuje tekst i zamienia **pogrubienie** oraz `kod` na czysty HTML Swiss Soft."""
+    escaped = html_lib.escape(str(text))
+    escaped = re.sub(
+        r"`([^`]+)`",
+        r"<code style='background:#EFEFEA;color:#0A0A0A;border:1px solid #D4D4CC;padding:0 4px;font-family:JetBrains Mono,Consolas,monospace;font-size:0.82em;'>\1</code>",
+        escaped,
+    )
+    escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong style='color:#0A0A0A;'>\1</strong>", escaped)
+    return escaped
+
+
+def _render_guide_cards_html(cards: list[dict[str, Any]]) -> str:
+    """Renderuje listę czytelnych kart w stylistyce Swiss Soft."""
+    blocks: list[str] = []
+    accent_map = {
+        "dark": "#111111",
+        "gold": "#D48806",
+        "green": "#0A7A3E",
+        "red": "#C41230",
+        "blue": "#0E7490",
+    }
+    for c in cards:
+        accent = accent_map.get(str(c.get("accent", "dark")), "#111111")
+        tag = html_lib.escape(str(c.get("tag", "")))
+        title = html_lib.escape(str(c.get("title", "")))
+        intro = _format_inline_html(str(c.get("intro", ""))) if c.get("intro") else ""
+        bullets = c.get("bullets") or []
+        tip = str(c.get("tip", "") or "")
+
+        bullets_html = ""
+        if bullets:
+            lis = []
+            for item in bullets:
+                if isinstance(item, tuple) and len(item) == 2:
+                    k_lbl, desc = item
+                    lis.append(
+                        f"<li style='margin:4px 0;line-height:1.5;color:#18181B;'>"
+                        f"<strong style='color:#0A0A0A;'>{html_lib.escape(str(k_lbl))}:</strong> "
+                        f"{_format_inline_html(str(desc))}</li>"
+                    )
+                else:
+                    lis.append(
+                        f"<li style='margin:4px 0;line-height:1.5;color:#18181B;'>{_format_inline_html(str(item))}</li>"
+                    )
+            bullets_html = f"<ul style='margin:7px 0 4px 0;padding-left:18px;font-size:0.86rem;'>{''.join(lis)}</ul>"
+
+        tip_html = (
+            f"<div style='margin-top:8px;padding-top:7px;border-top:1px dashed #D4D4CC;font-size:0.81rem;color:#3F3F46;line-height:1.48;'>"
+            f"<strong style='color:#0A0A0A;'>Wskazówka:</strong> {_format_inline_html(tip)}</div>"
+            if tip
+            else ""
+        )
+
+        blocks.append(
+            f"<div style='background:#FFFFFF;border:1px solid #C9C9C2;border-left:5px solid {accent};"
+            f"padding:12px 15px;margin-bottom:10px;'>"
+            f"<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;'>"
+            f"<span style='background:#111111;color:#FFFFFF;border-left:3px solid #D48806;font-family:JetBrains Mono,Consolas,monospace;"
+            f"font-size:0.68rem;font-weight:800;padding:2px 7px;text-transform:uppercase;letter-spacing:0.05em;'>{tag}</span>"
+            f"<span style='font-size:0.95rem;font-weight:850;color:#0A0A0A;'>{title}</span>"
+            f"</div>"
+            f"{f'<div style=\"font-size:0.87rem;line-height:1.52;color:#18181B;\">{intro}</div>' if intro else ''}"
+            f"{bullets_html}"
+            f"{tip_html}"
+            f"</div>"
+        )
+    return "".join(blocks)
+
+
+def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
+    """Zwraca czystą, praktyczną instrukcję obsługi aplikacji (bez zagadnień hostingu ani konfiguracji technicznej)."""
+    return {
+        "Szybki start": [
+            {
+                "tag": "KROK 1",
+                "accent": "gold",
+                "title": "Wybierz portfel w panelu bocznym",
+                "intro": "Aplikacja uruchamia się na gotowym Portfelu Demo, ale w każdej chwili możesz pracować na własnych danych:",
+                "bullets": [
+                    ("Własny portfel demo", "W „Ustawieniach zaawansowanych” otwórz „Stwórz / edytuj portfel demo” — dodaj posiadane aktywa, ich ilości oraz średnie ceny zakupu. Kolejne transze tego samego aktywa zostaną automatycznie uśrednione."),
+                    ("Własne portfele publiczne", "Przełącz źródło na „Własne portfele” i wklej publiczne adresy Ethereum, Arbitrum, Polygon, Solana lub klucze publiczne Bitcoin xpub/ypub/zpub. System sam rozpozna sieci i zsumuje salda."),
+                ],
+                "tip": "Nigdy nie podawaj kluczy prywatnych ani fraz seed — aplikacja działa wyłącznie w trybie odczytu.",
+            },
+            {
+                "tag": "KROK 2",
+                "accent": "dark",
+                "title": "Odśwież analizę rynku i korzystaj ze Streszczenia AI",
+                "intro": "Przycisk „Odśwież analizę rynku” pobiera aktualne ceny, wiadomości z portali i mediów społecznościowych oraz barometry makro, a następnie przelicza rekomendacje.",
+                "bullets": [
+                    ("Streszczenie AI w każdej zakładce", "W każdej głównej sekcji znajdziesz dyskretny pasek „Streszczenie AI” — jedno kliknięcie tłumaczy tabele i wykresy na 3–4 krótkie wnioski po polsku."),
+                    ("Wybór silnika analizy", "W „Ustawieniach zaawansowanych” możesz przełączyć sposób oceny wiadomości między trybem automatycznym, hybrydą FinBERT + Gemini oraz szybkimi modelami lokalnymi."),
+                ],
+            },
+            {
+                "tag": "KROK 3",
+                "accent": "green",
+                "title": "Przejrzyj stan portfela, alerty i podejmij decyzje",
+                "intro": "Zakładka „Portfel” to główne centrum dowodzenia Twoimi pozycjami:",
+                "bullets": [
+                    ("Karty KPI i Alerty", "Sprawdź wartość portfela, dzienne ryzyko VaR 95%, koncentrację HHI oraz panel aktywnych alertów, w tym progi Stop-Loss / Take-Profit i ostrzeżenie przed efektem dyspozycji. Każdy alert zamkniesz przyciskiem OK."),
+                    ("Rekomendacje do decyzji", "Rozwiń wybraną pozycję, przeczytaj 4 zwięzłe punkty — wniosek z planem działania, technikę i ryzyko, sentyment i makro oraz warunek zmiany decyzji — i zapisz swój wybór: Zatwierdź, Odrzuć lub Odłóż."),
+                    ("Symulator sprzedaży", "Zanim zmniejszysz pozycję, zasymuluj częściową lub pełną sprzedaż do USDT, złota PAXG lub gotówki Fiat z szacunkiem 19% PIT-38 i zobacz natychmiastowy wpływ na ryzyko portfela."),
+                ],
+            },
+            {
+                "tag": "KROK 4",
+                "accent": "blue",
+                "title": "Szukaj okazji na rynku i testuj pomysły w Symulatorze",
+                "intro": "Chcesz ocenić zakup nowym kapitałem niezależnie od posiadanych już aktywów?",
+                "bullets": [
+                    ("Zakładka Okazje", "Skanuje najpłynniejsze kryptowaluty z całego rynku w separacji od Twojego portfela, oddzielając potwierdzone wyprzedania i wybicia od ryzykownych spadających noży."),
+                    ("Śledzone i Symulator", "Dodawaj dowolne projekty przez wyszukiwarkę w „Śledzonych” oraz sprawdzaj wirtualne zakupy w „Symulatorze”, porównując prowadzenie pozycji przez AI z pasywnym trzymaniem."),
+                ],
+            },
+            {
+                "tag": "KROK 5",
+                "accent": "gold",
+                "title": "Odbieraj raporty e-mail i pytaj Agenta AI",
+                "intro": "W zakładce „Raporty” wpisz swój adres e-mail i kliknij „Wygeneruj i wyślij”, aby otrzymać czytelny raport zbiorczy na telefon i komputer.",
+                "bullets": [
+                    ("Czat z Agentem AI", "Pływający przycisk „Zapytaj Agenta AI” w prawym dolnym rogu działa w każdej zakładce — możesz w każdej chwili dopytać o konkretny wskaźnik, ryzyko lub pozycję."),
+                    ("Słownik pojęć i podpowiedzi", "Najedź na znak zapytania przy wybranej liczbie lub kliknij „Słownik” w panelu bocznym, aby sprawdzić znaczenie każdej miary."),
+                ],
+            },
+        ],
+        "Mapa zakładek": [
+            {
+                "tag": "PORTFEL",
+                "accent": "dark",
+                "title": "Portfel — wycena, ryzyko, alerty i decyzje",
+                "intro": "Bieżąca wartość i struktura aktywów, średnie ceny zakupu i PnL, miary ryzyka VaR/CVaR/HHI, macierz korelacji, Symulator sprzedaży oraz karty rekomendacji z ręcznym zatwierdzaniem.",
+            },
+            {
+                "tag": "OKAZJE I ŚLEDZONE",
+                "accent": "green",
+                "title": "Okazje oraz Śledzone — przegląd całego rynku",
+                "intro": "„Okazje” wyszukują potencjalne punkty wejścia dla nowego kapitału na całym rynku wraz z mapą Z-Score. „Śledzone” pozwala wyszukiwać i dodawać własne kryptowaluty do stałego monitoringu.",
+            },
+            {
+                "tag": "SYMULATOR I WYKRES",
+                "accent": "blue",
+                "title": "Symulator zakupów oraz Wykres techniczny",
+                "intro": "„Symulator” testuje wirtualne zakupy w czasie rzeczywistym i wstecz z opcją reinwestycji wg AI. „Wykres” pokazuje świece OHLC, średnie SMA, RSI, MACD, wskaźniki rozszerzone oraz kluczowe znaczniki wiadomości.",
+            },
+            {
+                "tag": "EVENT STUDY",
+                "accent": "blue",
+                "title": "Event Study — analiza statystyczna wpływu zdarzeń",
+                "intro": "Dedykowana zakładka badawcza z estymacją OLS, kontrolą 5 założeń przed testem t-Studenta, testami odpornymi BMP i Wilcoxona oraz eksportem tabel do CSV.",
+            },
+            {
+                "tag": "NEWSY I BACKTEST",
+                "accent": "gold",
+                "title": "Newsy i Makro oraz Backtest",
+                "intro": "„Newsy i Makro” rozdziela portale informacyjne, media społecznościowe oraz wskaźniki GPR i Fear & Greed. „Backtest” porównuje skuteczność Agenta AI z Buy & Hold, samą techniką, portfelem MPT i indeksem S&P 500 oraz zestawia modele NLP.",
+            },
+            {
+                "tag": "RAPORTY I JAK DZIAŁA AI?",
+                "accent": "red",
+                "title": "Raporty, reguły decyzji i animacja działania AI",
+                "intro": "„Raporty” obsługują wysyłkę podsumowań e-mail, własne wagi decyzji i dziennik zatwierdzeń. Zakładka „Jak działa AI?” wyjaśnia na animowanym schemacie i na żywych danych, jak współpracują wszystkie modele.",
+            },
+        ],
+        "Bezpieczeństwo i nadzór": [
+            {
+                "tag": "TYLKO ODCZYT",
+                "accent": "green",
+                "title": "Brak dostępu do środków i pełna kontrola użytkownika",
+                "intro": "Aplikacja pełni wyłącznie funkcję doradczą — nigdy nie składa automatycznych zleceń kupna ani sprzedaży.",
+                "bullets": [
+                    ("Wyłącznie adresy publiczne", "Odczyt portfela korzysta jedynie z adresów publicznych i kluczy rozszerzonych watch-only. Klucze prywatne są automatycznie blokowane."),
+                    ("Obiektywny sygnał rynkowy", "Twoja średnia cena zakupu służy wyłącznie do liczenia PnL, alertów Stop-Loss / Take-Profit i ostrzeżeń przed efektem dyspozycji — nigdy nie zniekształca obiektywnej oceny rynku."),
+                    ("Pełna przejrzystość decyzji", "Każda rekomendacja prezentuje wkład analizy technicznej, sentymentu wiadomości, uzasadnienie po polsku oraz warunek zmiany decyzji."),
+                ],
+            },
+        ],
+    }
+
+
+def get_thesis_guide_content() -> dict[str, list[dict[str, Any]]]:
+    """
+    Zwraca rozbudowany przewodnik metodologiczny pod pisanie pracy magisterskiej:
+    jakie zagadnienia teoretyczne, architektoniczne, ilościowe, badania UX/XAI/HITL
+    oraz ograniczenia warto sprawdzić i opisać na podstawie aplikacji (w pełni ogólnie).
+    """
+    return {
+        "1. Teoria (Rozdz. 1–2)": [
+            {
+                "tag": "ROZDZ. 1 · RYNEK KRYPTO",
+                "accent": "gold",
+                "title": "Specyfika rynku kryptowalut względem finansów tradycyjnych",
+                "intro": "W części teoretycznej warto wyraźnie osadzić, dlaczego klasyczne modele finansowe wymagają adaptacji na rynku aktywów cyfrowych:",
+                "bullets": [
+                    ("Ciągłość notowań i rozkłady zwrotów", "Handel 24/7, wyższa zmienność roczna, częste grube ogony rozkładu (leptokurtoza) oraz asymetria (skośność) — kluczowe uzasadnienie dla sprawdzania założeń przed testem t-Studenta."),
+                    ("Korelacje w okresach stresu", "W czasie krachów korelacje między kryptowalutami rosną w stronę +1, co ogranicza dywersyfikację wewnątrz krypto i uzasadnia rolę bezpiecznych przystani (stablecoiny, stokenizowane złoto)."),
+                    ("Fundament klasycznych finansów", "Teoria portfelowa MPT Markowitza, model CAPM (Beta, Treynor, Alfa Jensena) oraz miary Sharpe, Sortino, Calmar i Information Ratio jako punkty odniesienia."),
+                ],
+            },
+            {
+                "tag": "ROZDZ. 1 · ANALIZA ILOŚCIOWA",
+                "accent": "dark",
+                "title": "Wskaźniki techniczne OHLC i miary ryzyka portfelowego",
+                "intro": "Opisz formalne definicje i ekonomiczny sens miar zaimplementowanych w systemie:",
+                "bullets": [
+                    ("Analiza trendu, impetu i odchyleń", "Średnie kroczące SMA/EMA (Golden/Death Cross), oscylatory RSI, MACD, Williams %R i Stochastic, siła trendu ADX, zmienność ATR oraz Z-Score i wstęgi Bollingera %B."),
+                    ("Zarządzanie ryzykiem portfela", "Historyczny Value at Risk (VaR 95%/99%), Expected Shortfall (CVaR 95% — ryzyko ogonowe), koncentracja Herfindahla-Hirschmana (HHI) oraz macierz korelacji."),
+                ],
+            },
+            {
+                "tag": "ROZDZ. 1–2 · BEHAWIORALNE I GPR",
+                "accent": "red",
+                "title": "Finanse behawioralne, nastroje, GPR i metodyka Event Study",
+                "intro": "Kluczowy most teoretyczny uzasadniający budowę systemu hybrydowego zamiast czysto technicznego:",
+                "bullets": [
+                    ("Błędy poznawcze inwestorów", "Efekt dyspozycji (Odean, 1998 — przedwczesna sprzedaż zysków i przetrzymywanie strat), koszt utopiony oraz emocje stadne (Crypto Fear & Greed Index)."),
+                    ("Ryzyko geopolityczne (GPR)", "Indeks Caldary i Iacoviello (2022) jako bodziec szokowy wyprzedzający reakcję opóźnionych wskaźników cenowych."),
+                    ("Metodyka Event Study", "Ramy Campbella, Lo i MacKinlaya (1997): model normalnej stopy zwrotu (Model Rynkowy OLS vs Constant-Mean), stopy ponadprzeciętne AR/CAR/CAAR oraz dobór testów parametrycznych vs odpornych/nieparametrycznych."),
+                ],
+            },
+            {
+                "tag": "ROZDZ. 2 · MAS, NLP, XAI I HITL",
+                "accent": "blue",
+                "title": "Systemy wieloagentowe, NLP/LLM, wyjaśnialna AI (XAI) i nadzór człowieka",
+                "intro": "Przedstaw ramy koncepcyjne inteligentnych systemów wspomagania decyzji finansowych:",
+                "bullets": [
+                    ("Ewolucja metod NLP w finansach", "Porównaj podejście słownikowe (leksykon), domenowy model transformatorowy (FinBERT — Araci, 2019), modele LLM (Gemini) oraz korzyści z łączenia ich w zespół hybrydowy (ensemble)."),
+                    ("Architektura MAS, XAI i HITL", "Podział ról agentów, zasada wyjaśnialności (Explainable AI — przeciwdziałanie „czarnej skrzynce”) oraz paradygmat Human-in-the-Loop zgodny z założeniami regulacyjnymi (np. AI Act)."),
+                ],
+            },
+        ],
+        "2. System (Rozdz. 3)": [
+            {
+                "tag": "ROZDZ. 3 · ARCHITEKTURA",
+                "accent": "gold",
+                "title": "Jakie mechanizmy aplikacji warto szczegółowo opisać",
+                "intro": "Powiąż każdy komponent implementacji z teorią z rozdziałów 1–2:",
+                "bullets": [
+                    ("Przepływ informacji między modelami", "5 etapów (zrzut/schemat z zakładki „Jak działa AI?”): źródła danych → 3 niezależne modele → Matryca Decyzyjna i Blokada Ochronna → warstwa wyjaśniająca Gemini AI → nadzór człowieka HITL."),
+                    ("Matryca Decyzyjna i Blokada Ochronna", "Formalny zapis wzoru na wynik łączny oraz reguł: Silne Potwierdzenie, Blokada Ochronna (Protective Override) i Rotacja do Safe Haven."),
+                    ("Separacja Portfela od Skanera Okazji", "Wyjaśnij, dlaczego ocena posiadanej pozycji (ochrona kapitału, ryzyko portfela, SL/TP) jest oddzielona od oceny punktu wejścia nowego kapitału („Okazje” + filtr Spadającego Noża)."),
+                    ("Bezpieczeństwo i jakość danych", "Tryb Read-Only (blokada kluczy prywatnych HD), sekrety wyłącznie po stronie serwera (brak kluczy w kodzie), buforowanie SQLite WAL, mechanizmy fallback oraz brak look-ahead bias."),
+                ],
+            },
+            {
+                "tag": "ROZDZ. 3 · PERSPEKTYWA BIZNESOWA",
+                "accent": "green",
+                "title": "Wartość biznesowa i użyteczność decyzyjna",
+                "intro": "Warto dodać podrozdział biznesowy odpowiadający na pytanie „po co i dla kogo powstał system”:",
+                "bullets": [
+                    ("Redukcja przeciążenia informacyjnego", "Rynek 24/7 generuje setki bodźców dziennie — dwutorowe raporty Executive Digest (4-punktowa karta z planem działania HITL i warunkiem zmiany decyzji) oraz alerty skracają czas analizy."),
+                    ("Koszty i skalowalność operacyjna", "Porównanie darmowych źródeł i modeli lokalnych (Leksykon/FinBERT) z API LLM (przetwarzanie wsadowe + cache ograniczające koszty zapytań) oraz rola symulatora sprzedaży What-If."),
+                ],
+            },
+        ],
+        "3. Badania ilościowe (Rozdz. 4)": [
+            {
+                "tag": "BADANIE 1 · BACKTESTING",
+                "accent": "dark",
+                "title": "Porównanie z benchmarkami, badanie ablacyjne i analiza wrażliwości",
+                "intro": "Zbadaj nie tylko sam zwrot, lecz także odporność strategii i wpływ każdego modułu:",
+                "bullets": [
+                    ("Benchmarki i badanie ablacyjne", "Zestaw Hybrydowego Agenta AI (Technika + NLP + GPR) z: (1) pasywnym Buy & Hold, (2) samą Analizą Techniczną (izoluje wpływ modułu NLP+GPR), (3) portfelem MPT oraz (4) benchmarkiem tradycyjnym S&P 500."),
+                    ("Koszty i miary skorygowane o ryzyko", "Uwzględnij prowizje i poślizg (bps) oraz raportuj łącznie: zwrot całkowity, CAGR, Max Drawdown, Sharpe, Sortino, Calmar, Information Ratio i CAPM (Beta, Treynor, Alfa)."),
+                    ("Walidacja OOS, Walk-Forward i Stress-Test", "Sprawdź powtarzalność w oknie Out-of-Sample, w walidacji kroczącej Walk-Forward (różne fazy rynku) oraz szybkość reakcji Blokady Ochronnej w Stress-Teście krachu."),
+                    ("Analiza wrażliwości parametrów", "Sprawdź w „Raportach → Reguły Matrycy”, jak zmiana wag (Technika / NLP / F&G) lub progów blokady wpływa na Sharpe'a, Max Drawdown i liczbę transakcji — czy przewaga jest stabilna, czy zależy od jednego ustawienia."),
+                ],
+            },
+            {
+                "tag": "BADANIE 2 · EVENT STUDY",
+                "accent": "blue",
+                "title": "Ekonometryczny Event Study — weryfikacja 5 założeń przed testem t-Studenta",
+                "intro": "Kluczowy standard metodologiczny w zakładce „Wykres → Event Study”:",
+                "bullets": [
+                    ("Dobór modelu i okien", "Porównaj Model Rynkowy OLS (z dobranym benchmarkiem, np. BTC dla altcoinów lub S&P 500 dla BTC) z Modelem Stałej Średniej oraz zbadaj wrażliwość wyników na szerokość okna zdarzenia [t₁, t₂] i estymacji L₁."),
+                    ("Obowiązkowa checklista 5 założeń", "Sprawdź i opisz przed testem t: (1) normalność CAR (Shapiro-Francia, Jarque-Bera), (2) skośność i kurtozę nadwyżkową, (3) warunki OLS Gauss-Markova (Durbin-Watson, Ramsey RESET, R²), (4) heteroskedastyczność (Breusch-Pagan, White + odporne błędy HC3) oraz (5) obserwacje odstające (IQR, |Z|>3, dystans Cooka + wrażliwość CAAR bez outlierów)."),
+                    ("Właściwy test wnioskowania", "Uzasadnij wybór między klasycznym testem t-Studenta, testem standaryzowanym BMP (odpornym na heteroskedastyczność zdarzeniową) a nieparametrycznym testem Wilcoxona (przy odrzuceniu normalności)."),
+                ],
+                "tip": "Skorzystaj z przycisków eksportu CSV w zakładce Event Study — tabele wyników i checklisty założeń trafią wprost do Rozdziału 4.",
+            },
+            {
+                "tag": "BADANIE 3 · NLP I PAPER TRADING",
+                "accent": "green",
+                "title": "Benchmark silników NLP oraz symulacja na żywo (Paper Trading)",
+                "intro": "Połącz analizę historyczną z weryfikacją jakościową modeli językowych i testem w czasie rzeczywistym:",
+                "bullets": [
+                    ("Porównanie silników NLP", "Oceń stopień zgodności klasyfikacji i korelację wyników Leksykonu, FinBERTa oraz Gemini (eksport CSV) wraz z analizą przypadków brzegowych (nagłówki regulacyjne, geopolityczne, sarkazm)."),
+                    ("Testy Paper Trading i trafność decyzji", "Porównaj rozliczenie decyzji „Na plus / Na minus” (w tym uniknięte spadki) oraz wynik portfela w wariancie z reinwestycją wg AI wobec pasywnego trzymania."),
+                ],
+            },
+        ],
+        "4. Badania UX, XAI i HITL": [
+            {
+                "tag": "UX · KWESTIONARIUSZ SUS",
+                "accent": "gold",
+                "title": "Ocena użyteczności interfejsu skalą SUS (System Usability Scale)",
+                "intro": "Badanie UX świetnie wzmacnia pracę magisterską, pokazując nie tylko „czy model liczy”, ale czy realny użytkownik potrafi z niego skorzystać:",
+                "bullets": [
+                    ("Standard SUS (Brooke, 1996)", "10 krótkich stwierdzeń w skali Likerta 1–5 dających syntetyczny wynik 0–100 pkt (próg akceptowalności: ≥ 68 pkt; wynik > 80 pkt oznacza bardzo wysoką użyteczność)."),
+                    ("Wielkość próby", "Według reguły Nielsena już 5–8 uczestników w badaniu jakościowym pozwala wykryć ok. 85% głównych barier UX, a ankieta SUS na grupie 15–30 osób daje czytelny rozkład statystyczny (średnia, mediana, porównanie początkujących vs zaawansowanych)."),
+                ],
+            },
+            {
+                "tag": "UX · TESTY SCENARIUSZOWE",
+                "accent": "blue",
+                "title": "Testy zadaniowe (Task-Based Usability) i obciążenie poznawcze (NASA-TLX)",
+                "intro": "Zamiast pytać ogólnie „czy strona się podoba”, zmierz mierzalne wykonanie typowych zadań decyzyjnych:",
+                "bullets": [
+                    ("Przykładowe zadania testowe", "Poproś badanych bez podpowiedzi o: (1) wskazanie najbardziej ryzykownej pozycji w portfelu, (2) wyjaśnienie własnymi słowami dlaczego pojawiła się konkretna rekomendacja, (3) zasymulowanie częściowej sprzedaży i odczyt wpływu na VaR, (4) znalezienie okazji rynkowej poza portfelem oraz (5) wygenerowanie raportu."),
+                    ("Miary ilościowe UX", "Wskaźnik ukończenia zadania (Task Success Rate %), czas wykonania (Time-on-Task), liczba błędów/kliknięć oraz protokół głośnego myślenia (Think-Aloud Protocol) do identyfikacji niejasnych etykiet."),
+                    ("Obciążenie poznawcze (NASA-TLX)", "Krótka ankieta porównująca subiektywny wysiłek umysłowy i stres decyzyjny podczas samodzielnej analizy wykresu + portali newsowych wobec korzystania z 4-punktowych kart i raportu Executive Digest."),
+                ],
+            },
+            {
+                "tag": "XAI · ZAUFANIE I HITL",
+                "accent": "green",
+                "title": "Ewaluacja wyjaśnialności (XAI), zaufania i odporności na automation bias",
+                "intro": "System działa w modelu Human-in-the-Loop — warto zbadać, jak użytkownik reaguje na wyjaśnienia AI:",
+                "bullets": [
+                    ("Test porównawczy A/B wyjaśnień", "Sprawdź, czy użytkownicy lepiej rozumieją decyzję i oceniają ją jako bardziej wiarygodną, gdy widzą 4-punktowe uzasadnienie + animację „Jak działa AI?”, w porównaniu do samej etykiety „KUP / SPRZEDAJ”."),
+                    ("Wskaźnik zgodności HITL i krytyczność (Automation Bias)", "Przeanalizuj w zakładce „Audyt decyzji HITL” odsetek decyzji zatwierdzonych vs odrzuconych oraz sprawdź, czy badani potrafią świadomie odrzucić sygnał lub skorygować go po sprawdzeniu warunku „Co zmieni decyzję” (ochrona przed bezkrytycznym poleganiem na AI)."),
+                    ("Ocena czytelności raportu mobilnego", "Poproś uczestników o przeczytanie raportu e-mail na telefonie w 30 sekund i sprawdź, ile kluczowych informacji (decyzja, ryzyko, główny news, plan działania) potrafią odtworzyć."),
+                ],
+                "tip": "Udostępnienie aplikacji na hostingu w trybie Zero-Config (z Twoimi kluczami w Secrets) pozwala rozesłać link badanym, aby sami wykonali scenariusz testowy i wypełnili ankietę SUS/XAI!",
+            },
+        ],
+        "5. Ograniczenia i dyskusja": [
+            {
+                "tag": "KRYTYCZNA ANALIZA",
+                "accent": "red",
+                "title": "Jakie ograniczenia warto uczciwie omówić w zakończeniu pracy",
+                "intro": "Świadome omówienie granic badania wzmacnia wiarygodność naukową pracy i przygotowuje na pytania z obrony:",
+                "bullets": [
+                    ("Asymetria długości danych", "Historyczne dane cenowe OHLC sięgają daleko wstecz, podczas gdy archiwa wiadomości RSS i wpisów z mediów społecznościowych mają krótsze pokrycie i wyższy poziom szumu."),
+                    ("Wrażliwość parametrów i ryzyko przeuczenia", "Dobór wag Matrycy Decyzyjnej może zachowywać się odmiennie w różnych fazach cyklu rynkowego — dlatego kluczowa jest walidacja OOS, Walk-Forward i analiza wrażliwości."),
+                    ("Zależność od zewnętrznych dostawców API", "Limity zapytań i zmiany polityk API (giełdy, social media, LLM) uzasadniają architekturę buforowania (SQLite) oraz deterministyczne mechanizmy fallback."),
+                    ("Granice badań empirycznych i UX", "W backtestingu nie da się w 100% odwzorować płynności dużych zleceń ani stresu realnych pieniędzy, a w badaniu UX mała próba badanych ma charakter pilotażowy — warto podkreślić rolę HITL jako systemu wsparcia, nie gwarancji zysku."),
+                ],
+            },
+        ],
+    }
+
+
+def _render_tabbed_guide(
+    sections: dict[str, list[dict[str, Any]]],
+    lead_caption: str,
+    extra_code_by_tab: dict[str, str] | None = None,
+) -> None:
+    st.caption(lead_caption)
+    tab_names = list(sections.keys())
+    tabs = st.tabs(tab_names)
+    for tab, name in zip(tabs, tab_names):
+        with tab:
+            render_html_safe(_render_guide_cards_html(sections[name]))
+            if extra_code_by_tab and name in extra_code_by_tab:
+                st.markdown("##### Gotowy szablon `Secrets` na hosting (Streamlit Cloud / Cloud Run / `.env`)")
+                st.code(extra_code_by_tab[name], language="toml")
+
+
+def _render_integrations_config_body(db: DatabaseManager) -> None:
+    """Treść bezpiecznego okna konfiguracji AI (Gemini) oraz Poczty E-mail (SMTP)."""
+    saved_email_cfg = db.get_setting("email_config", {})
+    if not isinstance(saved_email_cfg, dict):
+        saved_email_cfg = {}
+
+    gemini_srv = is_gemini_server_managed()
+    gemini_any = bool(get_gemini_api_key())
+    srv_smtp = get_smtp_server_config()
+    smtp_srv = bool(srv_smtp.get("managed_by_server"))
+    smtp_ch = EmailSMTPChannel.from_db_or_env(db)
+    smtp_ready = bool(smtp_ch.host and smtp_ch.user and smtp_ch.password)
+
+    st.caption(
+        "Bezpieczna konfiguracja integracji zewnętrznych. Na hostingu (np. Streamlit Cloud / Cloud Run) "
+        "wklej swoje klucze raz w **Secrets** — wtedy każdy użytkownik ma od razu działające AI i wysyłkę e-mail, "
+        "a żadne hasła nie pojawiają się w kodzie ani w interfejsie."
+    )
+
+    k1, k2 = st.columns(2, gap="medium")
+    with k1:
+        render_kpi_card(
+            "Google Gemini AI",
+            "Aktywne (serwer)" if gemini_srv else ("Aktywne (sesja)" if gemini_any else "Nieaktywne"),
+            "Klucz pobrany bezpiecznie z .env / Secrets" if gemini_srv else ("Tymczasowy klucz sesji" if gemini_any else "Ustaw GEMINI_API_KEY w .env lub Secrets"),
+            tone="good" if gemini_any else "warn",
+        )
+    with k2:
+        render_kpi_card(
+            "Serwer E-mail (SMTP)",
+            "Gotowy (serwer)" if smtp_srv else ("Gotowy (lokalnie)" if smtp_ready else "Nieskonfigurowany"),
+            "Działa dla każdego gościa bez podawania haseł" if smtp_srv else ("Zapisany lokalnie w SQLite" if smtp_ready else "Skonfiguruj poniżej lub w Secrets hostingu"),
+            tone="good" if smtp_ready else "neutral",
+        )
+
+    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
+
+    tab_smtp, tab_ai, tab_host = st.tabs([
+        ":material/mail: Poczta E-mail SMTP",
+        ":material/auto_awesome: Klucz Gemini AI",
+        ":material/cloud_upload: Szablon Secrets",
+    ])
+
+    with tab_smtp:
+        if smtp_srv:
+            st.success(
+                "Serwer wysyłkowy SMTP jest skonfigurowany bezpiecznie po stronie serwera (`.env` / `Secrets`). "
+                "Każdy użytkownik aplikacji może od razu wpisać swój adres odbiorcy w zakładce **Raporty** i otrzymać e-mail — "
+                "dane logowania nadawcy pozostają ukryte."
+            )
+        else:
+            st.info(
+                "Tryb lokalny (brak sekretów SMTP na serwerze). Dla Gmaila użyj `smtp.gmail.com`, port `587` oraz "
+                "**16-znakowego Hasła Aplikacji Google** (Konto Google → Bezpieczeństwo → Weryfikacja dwuetapowa → Hasła do aplikacji)."
+            )
+            with st.form("sidebar_smtp_settings_form"):
+                s1, s2 = st.columns([2.2, 1.0])
+                s_host = s1.text_input("Serwer SMTP", value=str(saved_email_cfg.get("smtp_host") or "smtp.gmail.com"))
+                s_port = s2.number_input("Port (STARTTLS)", min_value=1, max_value=65535, value=int(saved_email_cfg.get("smtp_port") or 587))
+                s3, s4 = st.columns(2)
+                s_user = s3.text_input("Login / adres nadawcy SMTP", value=str(saved_email_cfg.get("smtp_user") or ""))
+                s_pass = s4.text_input("Hasło aplikacji SMTP", value="", type="password", placeholder="Wpisz 16-znakowe hasło aplikacji")
+                c_ok, c_clr = st.columns([2.0, 1.0])
+                save_smtp = c_ok.form_submit_button("Zapisz lokalną konfigurację SMTP", icon=":material/save:", type="primary", width="stretch")
+                clear_smtp = c_clr.form_submit_button("Wyczyść SMTP", icon=":material/delete:", width="stretch")
+                if save_smtp:
+                    updated = dict(saved_email_cfg)
+                    updated["smtp_host"] = s_host.strip()
+                    updated["smtp_port"] = int(s_port)
+                    updated["smtp_user"] = s_user.strip()
+                    updated["smtp_from"] = s_user.strip()
+                    if s_pass.strip():
+                        updated["smtp_password"] = s_pass.strip()
+                    db.save_setting("email_config", updated)
+                    st.success("Zapisano lokalną konfigurację SMTP.")
+                    st.rerun()
+                elif clear_smtp:
+                    updated = {"recipient": saved_email_cfg.get("recipient", "")}
+                    db.save_setting("email_config", updated)
+                    st.info("Wyczyszczono lokalne ustawienia SMTP.")
+                    st.rerun()
+
+    with tab_ai:
+        if gemini_srv:
+            st.success(
+                "Klucz `GEMINI_API_KEY` jest aktywny po stronie serwera (`.env` / `Secrets`). "
+                "Uzasadnienia AI, Czat z Agentem, mini-podsumowania newsów i hybryda `FinBERT + Gemini` działają od razu dla każdego użytkownika."
+            )
+        else:
+            st.info(
+                "Brak klucza serwerowego `GEMINI_API_KEY`. Możesz dodać go trwale do pliku `Agent/.env` lub `Secrets` na hostingu, "
+                "albo wpisać poniżej klucz **tymczasowy (tylko dla bieżącej sesji przeglądarki — nie jest zapisywany na dysku)**."
+            )
+            with st.form("sidebar_gemini_session_form"):
+                gk_in = st.text_input(
+                    "Tymczasowy klucz GEMINI_API_KEY (tylko dla tej sesji)",
+                    value="",
+                    type="password",
+                    placeholder="AIzaSy...",
+                ).strip()
+                g1, g2 = st.columns([2.0, 1.0])
+                save_gk = g1.form_submit_button("Aktywuj klucz dla tej sesji", icon=":material/key:", type="primary", width="stretch")
+                clr_gk = g2.form_submit_button("Usuń z sesji", icon=":material/delete:", width="stretch")
+                if save_gk:
+                    if gk_in:
+                        st.session_state["session_gemini_api_key"] = gk_in
+                        st.success("Aktywowano klucz Gemini AI na czas bieżącej sesji. Kliknij „Odśwież analizę rynku”.")
+                        st.rerun()
+                    else:
+                        st.warning("Wklej klucz API przed zapisaniem.")
+                elif clr_gk:
+                    st.session_state.pop("session_gemini_api_key", None)
+                    st.info("Usunięto klucz z bieżącej sesji.")
+                    st.rerun()
+
+    with tab_host:
+        st.markdown(
+            "Aby aplikacja po wrzuceniu na darmowy hosting (np. **Streamlit Community Cloud**) działała od razu "
+            "dla każdego bez żadnej konfiguracji i **bez ryzyka wycieku haseł w kodzie GitHub**:\n"
+            "1. Upewnij się, że plik `.env` pozostaje w `.gitignore` (nigdy nie commituj kluczy).\n"
+            "2. W panelu hostingu otwórz **Settings → Secrets** i wklej poniższe wartości z własnymi kluczami.\n"
+            "3. Aplikacja automatycznie wykryje sekrety serwerowe i udostępni działające AI oraz wysyłkę e-mail każdemu odwiedzającemu."
+        )
+        st.code(HOSTING_SECRETS_TOML_EXAMPLE, language="toml")
+
+
+if hasattr(st, "dialog"):
+    @st.dialog("Instrukcja obsługi aplikacji", width="large")
+    def _user_guide_modal() -> None:
+        _render_tabbed_guide(
+            get_user_guide_content(),
+            "Praktyczny przewodnik krok po kroku: jak poruszać się po aplikacji i podejmować decyzje z pomocą AI.",
+        )
+
+    @st.dialog("Przewodnik do pracy magisterskiej", width="large")
+    def _thesis_guide_modal() -> None:
+        _render_tabbed_guide(
+            get_thesis_guide_content(),
+            "Kompletna mapa metodologiczna: część teoretyczna, opis systemu, badania ilościowe i Event Study, testy UX/XAI/HITL oraz dyskusja ograniczeń.",
+        )
+
+    @st.dialog("Konfiguracja AI i poczty e-mail", width="large")
+    def _integrations_config_modal(db: DatabaseManager) -> None:
+        _render_integrations_config_body(db)
+else:
+    def _user_guide_modal() -> None:
+        _render_tabbed_guide(get_user_guide_content(), "Instrukcja obsługi aplikacji.")
+
+    def _thesis_guide_modal() -> None:
+        _render_tabbed_guide(get_thesis_guide_content(), "Przewodnik metodologiczny do pracy magisterskiej.")
+
+    def _integrations_config_modal(db: DatabaseManager) -> None:
+        _render_integrations_config_body(db)
+
+
+def open_user_guide_dialog() -> None:
+    """Otwiera okno z ogólną instrukcją korzystania z aplikacji."""
+    _user_guide_modal()
+
+
+def open_thesis_guide_dialog() -> None:
+    """Otwiera okno z przewodnikiem metodologicznym pod pisanie pracy magisterskiej."""
+    _thesis_guide_modal()
+
+
+def open_integrations_config_dialog(db: DatabaseManager) -> None:
+    """Otwiera bezpieczne okno konfiguracji Gemini AI, SMTP i szablonu Secrets na hosting."""
+    _integrations_config_modal(db)

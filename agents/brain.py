@@ -38,6 +38,7 @@ from modules.analytical import AnalyticalEngine
 from modules.cognitive import CognitiveAnalyzer, GeminiRationaleProvider, build_sentiment_provider
 from modules.decision_matrix import DecisionEngine
 from modules.notifier import NotificationManager
+from modules.sell_simulator import evaluate_position_sl_tp, normalize_position_risk_rules
 from wallet.connector import WalletConnector
 
 
@@ -49,6 +50,7 @@ class AnalysisCycleResult:
     wallet_status: str
     market_source: str
     nlp_engine: str
+    nlp_mode: str = "auto"
     holdings: list[AssetHolding] = field(default_factory=list)
     portfolio_risk: PortfolioRiskSummary = field(default_factory=PortfolioRiskSummary)
     correlation_matrix: pd.DataFrame = field(default_factory=pd.DataFrame)
@@ -62,6 +64,7 @@ class AnalysisCycleResult:
     rationale_engine: str = "Szablon lokalny"
     rationale_warning: str = ""
     portfolio_ai_summary: str = ""
+    wallet_scan_reports: list[dict[str, Any]] = field(default_factory=list)
     completed_at: str = field(default_factory=utc_now_iso)
 
 
@@ -78,11 +81,12 @@ class BrainAgent:
     ):
         self.db = db or DatabaseManager()
         self.offline_mode = offline_mode
+        self.nlp_mode = nlp_mode
         self.use_llm_rationale = use_llm_rationale
         self.wallet_connector = WalletConnector()
         self.scraper = ScraperAgent(db=self.db, offline_mode=offline_mode)
         self.analytical = AnalyticalEngine()
-        sentiment_provider = build_sentiment_provider(mode=nlp_mode)
+        sentiment_provider = build_sentiment_provider(mode=nlp_mode, offline_mode=offline_mode)
         self.cognitive = CognitiveAnalyzer(sentiment_provider=sentiment_provider)
         cfg = decision_config or self.db.load_decision_config()
         # Przy trybie Gemini generujemy opisy jednym zbiorczym zapytaniem (batch) po wyliczeniu matrycy
@@ -96,18 +100,38 @@ class BrainAgent:
         use_demo_wallet: bool = True,
         historical_days: int = HISTORICAL_DAYS_DEFAULT,
         dispatch_external_alerts: bool = False,
-        network: str = "ethereum",
+        network: str = "auto",
+        wallet_entries: list[dict[str, Any]] | None = None,
     ) -> AnalysisCycleResult:
-        """Uruchamia pełny cykl MAS: Portfel (Multi-chain) -> Scraper -> NLP+GPR -> Technika+VaR+CAPM -> Decyzje -> Alerty."""
-        raw_holdings = self.wallet_connector.fetch_wallet_holdings(
-            wallet_address=wallet_address,
-            use_demo_fallback=use_demo_wallet or self.offline_mode,
-            network=network,
-        )
+        """Uruchamia pełny cykl MAS: Portfel(e) Multi-chain -> Scraper -> NLP+GPR -> Technika+VaR+CAPM -> Decyzje -> Alerty."""
+        fallback_demo = use_demo_wallet or self.offline_mode
+        custom_demo = self.db.get_setting("custom_demo_holdings", None)
+        if not isinstance(custom_demo, list) or not custom_demo:
+            custom_demo = None
+
+        if wallet_entries is not None:
+            raw_holdings = self.wallet_connector.fetch_multi_wallet_holdings(
+                wallet_entries=wallet_entries,
+                use_demo_fallback=fallback_demo,
+                custom_demo_holdings=custom_demo,
+            )
+            active_addrs = [str(e.get("address", "")).strip() for e in wallet_entries if e.get("enabled", True) and e.get("address")]
+            if active_addrs:
+                wallet_address = active_addrs[0] if len(active_addrs) == 1 else f"MULTI ({len(active_addrs)} portf.)"
+        else:
+            raw_holdings = self.wallet_connector.fetch_wallet_holdings(
+                wallet_address=wallet_address,
+                use_demo_fallback=fallback_demo,
+                network=network,
+                custom_demo_holdings=custom_demo,
+            )
+
+        chains_tag = ", ".join(self.wallet_connector.last_active_chains[:4]) or (network.upper() if network else "MULTI")
+        status_low = self.wallet_connector.last_status_message.lower()
         wallet_mode = (
             "DEMO"
-            if (use_demo_wallet or self.offline_mode or "demonstracyjny" in self.wallet_connector.last_status_message.lower())
-            else f"WEB3 ({network.upper()})"
+            if (fallback_demo or "demonstracyjny" in status_low or "portfel demo" in status_low)
+            else f"WEB3 ({chains_tag})"
         )
         portfolio_ids = [h["coingecko_id"] for h in raw_holdings]
 
@@ -166,6 +190,17 @@ class BrainAgent:
         cost_basis_map = self.db.get_setting("portfolio_cost_basis", {})
         if not isinstance(cost_basis_map, dict):
             cost_basis_map = {}
+        else:
+            cost_basis_map = dict(cost_basis_map)
+        if wallet_mode == "DEMO" and custom_demo:
+            for item in custom_demo:
+                cid_c = str(item.get("coingecko_id", "")).strip()
+                try:
+                    abp = float(item.get("avg_buy_price") or 0.0)
+                except Exception:
+                    abp = 0.0
+                if cid_c and abp > 0 and cid_c not in cost_basis_map:
+                    cost_basis_map[cid_c] = abp
 
         portfolio_risk, corr_matrix = self.analytical.analyze_portfolio_risk(
             holdings=holdings,
@@ -210,35 +245,62 @@ class BrainAgent:
         rationale_engine = "Szablon lokalny"
         rationale_warning = ""
         portfolio_ai_summary = ""
+        pos_risk_rules = normalize_position_risk_rules(self.db.get_setting("position_risk_rules", None))
+        sl_tp_triggers = evaluate_position_sl_tp(holdings, rules=pos_risk_rules)
+        holding_by_id = {h.coingecko_id: h for h in holdings}
 
         if self.use_llm_rationale and self.gemini_rationale is not None and not self.offline_mode:
             batch_payload = []
             for rec in recommendations:
                 t = tech_signals[rec.coingecko_id]
                 c = cog_signals[rec.coingecko_id]
-                batch_payload.append(
-                    {
-                        "coingecko_id": rec.coingecko_id,
-                        "symbol": rec.symbol,
-                        "scope": rec.scope,
-                        "action": rec.action,
-                        "protective_override": rec.protective_override,
-                        "rule_triggered": rec.rule_triggered,
-                        "technical_score": rec.technical_score,
-                        "rsi": t.rsi,
-                        "trend": t.trend_direction,
-                        "var95": t.var_95_daily_pct,
-                        "sentiment_score": rec.sentiment_score,
-                        "top_headline": c.top_headlines[0]["title"] if c.top_headlines else "",
-                    }
-                )
+                h_obj = holding_by_id.get(rec.coingecko_id)
+                trig_obj = sl_tp_triggers.get(rec.coingecko_id)
+                item_payload: dict[str, Any] = {
+                    "coingecko_id": rec.coingecko_id,
+                    "symbol": rec.symbol,
+                    "scope": rec.scope,
+                    "action": rec.action,
+                    "protective_override": rec.protective_override,
+                    "rule_triggered": rec.rule_triggered,
+                    "technical_score": rec.technical_score,
+                    "rsi": t.rsi,
+                    "trend": t.trend_direction,
+                    "var95": t.var_95_daily_pct,
+                    "sentiment_score": rec.sentiment_score,
+                    "top_headline": c.top_headlines[0]["title"] if c.top_headlines else "",
+                }
+                if h_obj is not None and h_obj.avg_buy_price and h_obj.avg_buy_price > 0 and not h_obj.is_stablecoin:
+                    item_payload["current_price"] = h_obj.price_usd
+                    item_payload["avg_buy_price"] = h_obj.avg_buy_price
+                    item_payload["unrealized_pnl_pct"] = h_obj.unrealized_pnl_pct
+                    item_payload["unrealized_pnl_usd"] = h_obj.unrealized_pnl_usd
+                    if trig_obj:
+                        item_payload["sl_tp_trigger"] = trig_obj["status"]
+                        item_payload["sl_tp_threshold_pct"] = trig_obj["threshold_pct"]
+                batch_payload.append(item_payload)
+
             port_data = {
                 "total_value_usd": portfolio_risk.total_value_usd,
                 "liquid_share_pct": portfolio_risk.liquid_share_pct,
                 "var_95_daily_pct": portfolio_risk.var_95_daily_pct,
                 "hhi": portfolio_risk.hhi_concentration,
                 "diversification_alert": portfolio_risk.diversification_alert,
-                "holdings": [{"symbol": h.symbol, "weight_pct": h.weight_pct} for h in holdings],
+                "total_unrealized_pnl_usd": portfolio_risk.total_unrealized_pnl_usd,
+                "total_unrealized_pnl_pct": portfolio_risk.total_unrealized_pnl_pct,
+                "disposition_effect_warning": portfolio_risk.disposition_effect_warning,
+                "sl_tp_triggers": [
+                    {"symbol": v["symbol"], "status": v["status"], "pnl_pct": v["pnl_pct"], "threshold_pct": v["threshold_pct"]}
+                    for v in sl_tp_triggers.values()
+                ],
+                "holdings": [
+                    {
+                        "symbol": h.symbol,
+                        "weight_pct": h.weight_pct,
+                        **({"avg_buy_price": h.avg_buy_price, "unrealized_pnl_pct": h.unrealized_pnl_pct} if h.avg_buy_price else {}),
+                    }
+                    for h in holdings
+                ],
             }
             gem_map, portfolio_ai_summary = self.gemini_rationale.generate_batch_rationales(
                 items=batch_payload,
@@ -257,12 +319,14 @@ class BrainAgent:
 
         self.db.save_recommendations(recommendations)
 
-        # 7. Alerty asynchroniczne
+        # 7. Alerty asynchroniczne (w tym opcjonalne progi Stop-Loss / Take-Profit dla pozycji z wpisaną ceną zakupu)
         new_alerts = self.notifier.evaluate_and_emit_alerts(
             recommendations=recommendations,
             portfolio_risk=portfolio_risk,
             macro=macro,
             dispatch_external=dispatch_external_alerts,
+            holdings=holdings,
+            position_risk_rules=pos_risk_rules,
         )
 
         return AnalysisCycleResult(
@@ -271,6 +335,7 @@ class BrainAgent:
             wallet_status=self.wallet_connector.last_status_message,
             market_source=extracted["market_source"],
             nlp_engine=self.cognitive.sentiment_provider.engine_name,
+            nlp_mode=self.nlp_mode,
             holdings=holdings,
             portfolio_risk=portfolio_risk,
             correlation_matrix=corr_matrix,
@@ -284,4 +349,5 @@ class BrainAgent:
             rationale_engine=rationale_engine,
             rationale_warning=rationale_warning,
             portfolio_ai_summary=portfolio_ai_summary,
+            wallet_scan_reports=list(self.wallet_connector.last_wallet_reports),
         )

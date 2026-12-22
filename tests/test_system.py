@@ -463,6 +463,1159 @@ class TestMultiAgentPortfolioSystem(unittest.TestCase):
         self.assertGreater(res.portfolio_risk.total_value_usd, 0.0)
         self.assertIn("offline", res.rationale_warning.lower())
 
+    def test_event_study_last_days_major_moves_and_cap_per_day(self) -> None:
+        btc_df = _generate_synthetic_history("bitcoin", days=60).copy()
+        # Wstrzyknij wyraźny jednodniowy skok i spadek w środku szeregu
+        btc_df.loc[20, "price"] = float(btc_df.loc[19, "price"]) * 1.09
+        btc_df.loc[35, "price"] = float(btc_df.loc[34, "price"]) * 0.90
+
+        # Wiele wiadomości jednego dnia (sprawdzamy brak nakładania > max_per_day) + 1 news z ostatniego dnia
+        d_mid = btc_df.loc[35, "timestamp"].isoformat()
+        d_last = btc_df.loc[len(btc_df) - 1, "timestamp"].isoformat()
+        sample_news = [
+            NewsItem(
+                title=f"Breaking shock headline #{i} for Bitcoin",
+                url=f"https://example.com/{i}",
+                source=f"Portal{i}",
+                source_type="NEWS",
+                published_at=d_mid,
+                asset_tags=["bitcoin"],
+                sentiment_score=-0.7,
+                sentiment_label="NEGATIVE",
+                gpr_adjusted_score=-0.8,
+                is_geopolitical=True,
+            )
+            for i in range(6)
+        ] + [
+            NewsItem(
+                title="Latest Bitcoin session commentary",
+                url="https://example.com/latest",
+                source="CoinDesk",
+                source_type="NEWS",
+                published_at=d_last,
+                asset_tags=["bitcoin"],
+                sentiment_score=0.05,
+                sentiment_label="NEUTRAL",
+                gpr_adjusted_score=0.05,
+            )
+        ]
+
+        ev = EventStudyAnalyzer()
+        markers = ev.build_event_markers(
+            btc_df,
+            sample_news,
+            asset_id="bitcoin",
+            max_markers=18,
+            always_include_last_days=3,
+            include_major_moves=True,
+            max_per_day=2,
+        )
+        marker_dates = [m.timestamp.strftime("%Y-%m-%d") for m in markers]
+        last3 = [btc_df.loc[i, "timestamp"].strftime("%Y-%m-%d") for i in range(len(btc_df) - 3, len(btc_df))]
+        for d in last3:
+            self.assertIn(d, marker_dates)
+        # Duży wzrost (dzień 20) i duży spadek (dzień 35) również muszą być zaznaczone
+        self.assertIn(btc_df.loc[20, "timestamp"].strftime("%Y-%m-%d"), marker_dates)
+        self.assertIn(btc_df.loc[35, "timestamp"].strftime("%Y-%m-%d"), marker_dates)
+        # Maksymalnie 2 znaczniki na jedną świecę (zero sklejania 6 kropek w 1 punkcie)
+        from collections import Counter
+        self.assertLessEqual(max(Counter(marker_dates).values()), 2)
+
+    def test_portfolio_agnostic_opportunity_scanner_math_and_separation(self) -> None:
+        from modules.opportunity_scanner import evaluate_opportunity, scan_market_opportunities
+
+        # 1. Aktywo silnie wyprzedane z oznaką stabilizacji (powinno dostać MEAN_REVERSION + wysoki wynik),
+        #    mimo że w portfelu ma obronną rekomendację SPRZEDAJ
+        df = _generate_synthetic_history("ethereum", days=80).copy()
+        # Wyraźna przecena przez kilka tygodni, a potem pierwsze odbicie
+        df.loc[df.index[-18:-2], "price"] *= 0.68
+        df.loc[df.index[-2], "price"] = float(df.loc[df.index[-3], "price"]) * 0.99
+        df.loc[df.index[-1], "price"] = float(df.loc[df.index[-2], "price"]) * 1.028
+        df["high"] = df[["open", "price", "high"]].max(axis=1)
+        df["low"] = df[["open", "price", "low"]].min(axis=1)
+
+        macro = BehavioralMacroSnapshot(fear_greed_value=22.0, gpr_value=102.0, gpr_ma_30=100.0)
+        dummy_rec = Recommendation(
+            coingecko_id="ethereum",
+            symbol="ETH",
+            scope="PORTFOLIO",
+            action="SPRZEDAJ",
+            confidence=0.72,
+            combined_score=-0.30,
+            technical_score=-0.45,
+            sentiment_score=-0.10,
+            fear_greed_value=22.0,
+            gpr_value=102.0,
+            gpr_spike_ratio=1.02,
+            current_price=float(df["price"].iloc[-1]),
+        )
+        opp = evaluate_opportunity(
+            symbol="ETH",
+            price_df=df,
+            price_usd=float(df["price"].iloc[-1]),
+            change_24h_pct=2.8,
+            volume_24h_usd=800_000_000.0,
+            news_items=[],
+            macro=macro,
+            portfolio_ids={"ethereum"},
+            watchlist_ids={"ethereum"},
+            rec_by_id={"ethereum": dummy_rec},
+        )
+        self.assertIsNotNone(opp)
+        assert opp is not None
+        self.assertLess(opp.z_score_60, -1.0)
+        self.assertGreaterEqual(opp.opportunity_score, 58.0)
+        self.assertIn(opp.setup_kind, {"MEAN_REVERSION", "FALLING_KNIFE"})
+        self.assertEqual(opp.portfolio_action, "SPRZEDAJ")
+        self.assertIn("SPRZEDAJ", opp.portfolio_contrast)
+
+        # 2. Tryb offline skanera działa bez błędów na bazie SQLite
+        self.db.save_price_history("ethereum", df, source="binance_ohlc")
+        opps, src = scan_market_opportunities(self.db, macro=macro, offline_mode=True)
+        self.assertGreaterEqual(len(opps), 1)
+        self.assertIn("SQLite", src)
+
+    def test_multichain_wallet_auto_detection_and_aggregation(self) -> None:
+        from wallet.connector import detect_wallet_chain, parse_wallet_input_lines
+
+        # 1. Kryptograficzna auto-detekcja sieci dla najpopularniejszych blockchainów
+        self.assertEqual(detect_wallet_chain("0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045")["chain"], "evm_auto")
+        self.assertEqual(detect_wallet_chain("bc1qgdjqv0av3q56jvd82tkdjpy7gdp9ut8tlqmgrpmv24sq90ecnvqqjwvw97")["chain"], "bitcoin")
+        self.assertEqual(detect_wallet_chain("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa")["chain"], "bitcoin")
+        self.assertEqual(detect_wallet_chain("34xp4vRoCGJym3xR7yCVPFHoCNxv4Twseo")["chain"], "bitcoin")
+        self.assertEqual(detect_wallet_chain("So11111111111111111111111111111111111111112")["chain"], "solana")
+        self.assertEqual(detect_wallet_chain("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t")["chain"], "tron")
+        self.assertEqual(detect_wallet_chain("ltc1q3240f3g70n0045k960l7n8z62r7u3a4p7y4088")["chain"], "litecoin")
+        self.assertEqual(detect_wallet_chain("rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh")["chain"], "xrp")
+        self.assertFalse(detect_wallet_chain("not_a_real_wallet")["valid"])
+
+        # 2. Parsowanie wieloliniowej listy adresów z deduplikacją
+        raw = (
+            "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045\n"
+            "bc1qgdjqv0av3q56jvd82tkdjpy7gdp9ut8tlqmgrpmv24sq90ecnvqqjwvw97, "
+            "0xd8da6bf26964af9d7eed9e03e53415d37aa96045\n"
+            "So11111111111111111111111111111111111111112"
+        )
+        parsed = parse_wallet_input_lines(raw)
+        self.assertEqual(len(parsed), 3)
+
+        # 3. Agregacja wspólnych aktywów z wielu portfeli i sieci (np. ETH z Ethereum + Arbitrum, USDT z ETH + Tron)
+        agg = WalletConnector._aggregate_holdings([
+            {"symbol": "ETH", "balance": 1.25, "coingecko_id": "ethereum", "is_stablecoin": False},
+            {"symbol": "ETH", "balance": 0.75, "coingecko_id": "ethereum", "is_stablecoin": False},
+            {"symbol": "USDT", "balance": 1000.0, "coingecko_id": "tether", "is_stablecoin": True},
+            {"symbol": "USDT", "balance": 500.5, "coingecko_id": "tether", "is_stablecoin": True},
+            {"symbol": "BTC", "balance": 0.25, "coingecko_id": "bitcoin", "is_stablecoin": False},
+        ])
+        by_id = {x["coingecko_id"]: x["balance"] for x in agg}
+        self.assertAlmostEqual(by_id["ethereum"], 2.0, places=6)
+        self.assertAlmostEqual(by_id["tether"], 1500.5, places=4)
+        self.assertAlmostEqual(by_id["bitcoin"], 0.25, places=6)
+
+    def test_paper_trading_reinvestment_dca_tranches_and_weighted_avg(self) -> None:
+        # Scenariusz V-shaped: pełna rozgrzewka SMA50 (55D) -> spadek (25D) -> silne odbicie (55D)
+        dates = pd.date_range("2026-04-01", periods=135, freq="D", tz="UTC")
+        prices = (
+            [100.0 + i * 0.35 for i in range(55)]           # 0..54: trend wzrostowy do ~118.9
+            + [118.9 * (0.968 ** k) for k in range(1, 26)]  # 55..79: wyraźny krach do ~52.7
+            + [52.7 * (1.028 ** k) for k in range(1, 56)]   # 80..134: silne odbicie powyżej bariery (~240)
+        )
+        df = pd.DataFrame({
+            "timestamp": dates,
+            "open": prices,
+            "high": [p * 1.015 for p in prices],
+            "low": [p * 0.985 for p in prices],
+            "price": prices,
+            "volume": [10_000_000.0] * len(prices),
+        })
+        paxg_df = pd.DataFrame({
+            "timestamp": dates,
+            "price": [2500.0 + i * 3.0 for i in range(135)],
+        })
+        entry_date = dates[55].strftime("%Y-%m-%d")
+        entry_p = float(prices[55])
+        second_date = dates[78].strftime("%Y-%m-%d")
+        second_p = float(prices[78])
+
+        positions = [
+            {
+                "id": 1,
+                "coingecko_id": "ethereum",
+                "symbol": "ETH",
+                "name": "Ethereum",
+                "amount_usd": 1000.0,
+                "quantity": 1000.0 / entry_p,
+                "entry_price": entry_p,
+                "entry_date": entry_date,
+                "notes": "Transza 1",
+            },
+            {
+                "id": 2,
+                "coingecko_id": "ethereum",
+                "symbol": "ETH",
+                "name": "Ethereum",
+                "amount_usd": 1000.0,
+                "quantity": 1000.0 / second_p,
+                "entry_price": second_p,
+                "entry_date": second_date,
+                "notes": "Transza 2",
+            },
+        ]
+
+        ev_reinv = evaluate_paper_portfolio(
+            paper_positions=positions,
+            price_histories={"ethereum": df},
+            market_snapshots={},
+            latest_recs={},
+            reinvestment_mode="reinvest_full",
+        )
+        ev_protect = evaluate_paper_portfolio(
+            paper_positions=positions,
+            price_histories={"ethereum": df},
+            market_snapshots={},
+            latest_recs={},
+            reinvestment_mode="protect_only",
+        )
+        ev_dca = evaluate_paper_portfolio(
+            paper_positions=positions,
+            price_histories={"ethereum": df},
+            market_snapshots={},
+            latest_recs={},
+            reinvestment_mode="reinvest_dca",
+            park_in_safe_haven=True,
+            safe_haven_df=paxg_df,
+        )
+
+        # 1. W trybie reinwestycji po sprzedaży na spadku Agent wraca przy sygnale KUP i przebija barierę wyjścia!
+        self.assertGreater(ev_reinv.total_protections, 0)
+        self.assertGreater(ev_reinv.total_reentries, 0)
+        self.assertGreater(ev_reinv.total_ai_value_usd, ev_protect.total_ai_value_usd)
+        self.assertGreater(ev_reinv.total_ai_value_usd, 2000.0)
+
+        # 2. Tryb kontrolowanych transz DCA + PAXG także działa bez przekraczania 100% ekspozycji
+        self.assertTrue(ev_dca.park_in_safe_haven)
+        self.assertGreater(ev_dca.total_ai_value_usd, ev_protect.total_ai_value_usd)
+        self.assertLessEqual(max(p.ai_exposure_pct for p in ev_dca.positions), 100.0)
+
+        # 3. Poprawna średnia ważona ceny zakupu (DCA) dla 2 transz po $1000
+        self.assertEqual(len(ev_reinv.asset_dca_summary), 1)
+        dca_row = ev_reinv.asset_dca_summary[0]
+        self.assertEqual(dca_row["tranches"], 2)
+        expected_wavg = 2000.0 / ((1000.0 / entry_p) + (1000.0 / second_p))
+        self.assertAlmostEqual(dca_row["weighted_avg_price"], expected_wavg, places=3)
+
+    def test_bitcoin_hd_xpub_zpub_derivation_and_private_key_block(self) -> None:
+        from wallet.btc_hd import derive_btc_addresses, is_private_extended_key, parse_extended_pubkey
+        from wallet.connector import detect_wallet_chain
+
+        # 1. Oficjalny wektor testowy BIP-84 (m/84'/0'/0')
+        bip84_zpub = (
+            "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs"
+        )
+        parsed = parse_extended_pubkey(bip84_zpub)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["kind"], "zpub")
+        recv = derive_btc_addresses(bip84_zpub, change=0, start_index=0, count=2)
+        chg = derive_btc_addresses(bip84_zpub, change=1, start_index=0, count=1)
+        self.assertEqual(recv[0], "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu")
+        self.assertEqual(recv[1], "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g")
+        self.assertEqual(chg[0], "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el")
+
+        # 2. Alternatywne typy skryptów (Ledger xpub -> Native SegWit / Nested SegWit / Legacy)
+        self.assertTrue(derive_btc_addresses(bip84_zpub, change=0, start_index=0, count=1, addr_type_override="xpub")[0].startswith("1"))
+        self.assertTrue(derive_btc_addresses(bip84_zpub, change=0, start_index=0, count=1, addr_type_override="ypub")[0].startswith("3"))
+
+        # 3. Auto-detekcja w konektorze portfela
+        det = detect_wallet_chain(bip84_zpub)
+        self.assertTrue(det["valid"])
+        self.assertEqual(det["chain"], "bitcoin_hd")
+        self.assertEqual(det["badge"], "BTC ZPUB")
+
+        # 4. Rygorystyczna blokada kluczy prywatnych (xprv/yprv/zprv)
+        fake_zprv = "zprv" + bip84_zpub[4:]
+        self.assertTrue(is_private_extended_key(fake_zprv))
+        det_priv = detect_wallet_chain(fake_zprv)
+        self.assertFalse(det_priv["valid"])
+        self.assertEqual(det_priv["badge"], "STOP")
+
+    def test_reddit_oauth2_and_http_403_handling(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from agents.scraper import RedditSocialProvider
+
+        # 1. Oficjalny przepływ OAuth2 (client_credentials -> oauth.reddit.com)
+        mock_token_resp = MagicMock(status_code=200)
+        mock_token_resp.json.return_value = {"access_token": "tok_test_123"}
+        mock_feed_resp = MagicMock(status_code=200)
+        mock_feed_resp.json.return_value = {
+            "data": {
+                "children": [
+                    {
+                        "data": {
+                            "stickied": False,
+                            "title": "Bitcoin spot ETF sees strong inflows",
+                            "permalink": "/r/Bitcoin/comments/abc123/btc_etf/",
+                            "selftext": "Institutional demand rising.",
+                            "score": 420,
+                            "num_comments": 55,
+                            "created_utc": 1760000000.0,
+                        }
+                    }
+                ]
+            }
+        }
+        with patch("agents.scraper.requests.post", return_value=mock_token_resp) as m_post, \
+             patch("agents.scraper.requests.get", return_value=mock_feed_resp) as m_get:
+            prov = RedditSocialProvider(
+                subreddits=["Bitcoin"],
+                client_id="cid_demo",
+                client_secret="csec_demo",
+            )
+            items = prov.fetch_items(limit=6)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0].source, "Reddit/r/Bitcoin")
+            self.assertEqual(items[0].source_type, "SOCIAL")
+            self.assertIn("OAuth2 aktywny", prov.last_status)
+            m_post.assert_called_once()
+            self.assertIn("oauth.reddit.com", m_get.call_args[0][0])
+
+        # 2. Brak kluczy OAuth2 + blokada HTTP 403 -> wczesne przerwanie po 1 subreddicie i czytelny status
+        mock_403 = MagicMock(status_code=403)
+        with patch("agents.scraper.requests.get", return_value=mock_403) as m_get403:
+            prov_anon = RedditSocialProvider(
+                subreddits=["CryptoCurrency", "Bitcoin", "ethereum"],
+                client_id="",
+                client_secret="",
+            )
+            items_anon = prov_anon.fetch_items(limit=10)
+            self.assertEqual(items_anon, [])
+            self.assertEqual(m_get403.call_count, 1)
+            self.assertIn("HTTP 403", prov_anon.last_status)
+
+    def test_digest_report_includes_top_5_opportunities_with_explanations(self) -> None:
+        from core.models import PortfolioRiskSummary
+        from modules.notifier import NotificationManager
+        from modules.opportunity_scanner import MarketOpportunity
+
+        sample_opps = [
+            MarketOpportunity(
+                symbol="HOT", coingecko_id="hot", name="OverboughtCoin", sector="Meme",
+                price_usd=2.5, change_24h_pct=19.0, volume_24h_usd=90_000_000,
+                opportunity_score=45.0, value_score=10.0, momentum_score=80.0, nlp_score=0.2,
+                verdict="PRZEGRZANE · CZEKAJ", short_badge="PRZEGRZANE", tone="warn",
+                setup_kind="OVERBOUGHT", z_score_60=2.8, bb_pct_b=0.98, rsi_14=81.0,
+                williams_r=-5.0, adx_14=32.0, atr_pct=6.1, var_95_pct=8.2,
+                drawdown_90d_pct=-1.0, upside_to_sma50_pct=-22.0, vol_ratio_20d=2.1,
+                is_falling_knife=False, is_stabilizing=False, direct_news_count=0,
+            ),
+        ]
+        for i, (sym, kind, verdict, tone, score) in enumerate([
+            ("ETH", "MEAN_REVERSION", "SILNA OKAZJA · WYPRZEDANIE", "good", 82.0),
+            ("SOL", "BREAKOUT", "SILNA OKAZJA · WYBICIE", "good", 79.0),
+            ("LINK", "MEAN_REVERSION", "OKAZJA · WYPRZEDANIE", "gold", 71.0),
+            ("AAVE", "FALLING_KNIFE", "OBSERWUJ · SPADAJĄCY NÓŻ", "warn", 66.0),
+            ("SUI", "BREAKOUT", "OKAZJA · WYBICIE", "good", 64.0),
+            ("DOT", "NEUTRAL", "KANDYDAT · OBSERWUJ", "neutral", 55.0),
+        ]):
+            sample_opps.append(
+                MarketOpportunity(
+                    symbol=sym, coingecko_id=sym.lower(), name=sym, sector="Layer 1",
+                    price_usd=100.0 + i * 10, change_24h_pct=2.5 - i, volume_24h_usd=500_000_000,
+                    opportunity_score=score, value_score=score, momentum_score=score, nlp_score=0.12,
+                    verdict=verdict, short_badge=verdict, tone=tone,
+                    setup_kind=kind, z_score_60=-1.85, bb_pct_b=0.12, rsi_14=31.0,
+                    williams_r=-84.0, adx_14=24.0, atr_pct=3.5, var_95_pct=4.8,
+                    drawdown_90d_pct=-28.5, upside_to_sma50_pct=16.2, vol_ratio_20d=1.65,
+                    is_falling_knife=(kind == "FALLING_KNIFE"), is_stabilizing=(kind != "FALLING_KNIFE"),
+                    direct_news_count=1 if sym == "ETH" else 0,
+                    top_headline="Ethereum institutional staking rises" if sym == "ETH" else "",
+                    top_headline_source="CoinDesk" if sym == "ETH" else "",
+                    in_portfolio=(sym == "ETH"), portfolio_action="SPRZEDAJ" if sym == "ETH" else "",
+                )
+            )
+
+        notifier = NotificationManager(db=self.db, channels=[])
+        risk = PortfolioRiskSummary(total_value_usd=10000.0, liquid_capital_usd=2000.0, liquid_share_pct=20.0)
+        macro = BehavioralMacroSnapshot(fear_greed_value=24.0, fear_greed_label="Extreme Fear", gpr_value=104.0, gpr_ma_30=100.0, gpr_spike_ratio=1.04)
+        _, html_body, text_body = notifier.build_digest_report(
+            portfolio_risk=risk,
+            macro=macro,
+            recommendations=[],
+            alerts=[],
+            opportunities=sample_opps,
+            max_opportunities=5,
+        )
+
+        # Top 5 okazji jest obecnych, przegrzany HOT i 6-ty DOT są pominięte
+        self.assertIn("Potencjalne okazje rynkowe (Top 5)", html_body)
+        self.assertIn("POTENCJALNE OKAZJE RYNKOWE (TOP 5", text_body)
+        for sym in ("ETH", "SOL", "LINK", "AAVE", "SUI"):
+            self.assertIn(sym, html_body)
+            self.assertIn(sym, text_body)
+        self.assertNotIn("OverboughtCoin", html_body)
+        self.assertNotIn("#6 DOT", text_body)
+        self.assertIn("Dlaczego okazja:", html_body)
+        self.assertIn("Separacja od portfela", html_body)
+        self.assertNotIn("**", html_body)
+
+    def test_finbert_gemini_hybrid_ensemble_and_fallbacks(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from modules.cognitive import (
+            CognitiveAnalyzer,
+            FinBERTGeminiEnsembleAnalyzer,
+            GeminiSentimentAnalyzer,
+            _GEMINI_SENTIMENT_CACHE,
+            build_sentiment_provider,
+        )
+
+        # 1. Fabryka rozpoznaje tryb finbert_gemini
+        prov = build_sentiment_provider("finbert_gemini", offline_mode=True)
+        self.assertIsInstance(prov, FinBERTGeminiEnsembleAnalyzer)
+
+        # 2. Poprawne ważenie 55% FinBERT + 45% Gemini + batching + cache w GeminiSentimentAnalyzer
+        _GEMINI_SENTIMENT_CACHE.clear()
+        fake_fb = MagicMock()
+        fake_fb._ensure_loaded.return_value = True
+        fake_fb.score_text.side_effect = lambda t: (0.80, "POSITIVE") if "rally" in t else (-0.60, "NEGATIVE")
+
+        gem = GeminiSentimentAnalyzer(api_key="test_key_demo", offline_mode=False)
+        mock_json = '[{"id": 0, "score": 0.20, "label": "POSITIVE"}, {"id": 1, "score": -0.80, "label": "NEGATIVE"}]'
+        with patch("modules.cognitive.call_gemini_generate_content", return_value=(mock_json, "gemini-2.5-flash", "")) as m_gem:
+            ens = FinBERTGeminiEnsembleAnalyzer(
+                weight_finbert=0.55,
+                weight_gemini=0.45,
+                finbert_provider=fake_fb,
+                gemini_provider=gem,
+            )
+            cog = CognitiveAnalyzer(sentiment_provider=ens)
+            macro = BehavioralMacroSnapshot(gpr_value=100.0, gpr_ma_30=100.0, gpr_spike_ratio=1.0)
+            items = [
+                NewsItem(title="Bitcoin rally breaks resistance", url="https://a", source="Test", source_type="NEWS"),
+                NewsItem(title="Crypto exchange hack panic", url="https://b", source="Test", source_type="NEWS"),
+            ]
+            scored = cog.score_news_batch(items, macro)
+            self.assertEqual(m_gem.call_count, 1)  # jedna paczka zamiast 2 osobnych zapytań!
+            self.assertAlmostEqual(scored[0].sentiment_score, round(0.55 * 0.80 + 0.45 * 0.20, 4), places=4)
+            self.assertEqual(scored[0].sentiment_label, "POSITIVE")
+            self.assertAlmostEqual(scored[1].sentiment_score, round(0.55 * -0.60 + 0.45 * -0.80, 4), places=4)
+            self.assertEqual(scored[1].sentiment_label, "NEGATIVE")
+            self.assertEqual(scored[0].nlp_engine, "finbert+gemini (55/45)")
+
+            # Powtórne wywołanie na tych samych nagłówkach korzysta w 100% z cache (0 nowych wywołań API)
+            cog.score_news_batch(items, macro)
+            self.assertEqual(m_gem.call_count, 1)
+
+        # 3. Bezpieczna degradacja do samego FinBERTa w trybie offline / bez klucza Gemini
+        gem_offline = GeminiSentimentAnalyzer(api_key="", offline_mode=True)
+        ens_fb_only = FinBERTGeminiEnsembleAnalyzer(finbert_provider=fake_fb, gemini_provider=gem_offline)
+        res_fb = ens_fb_only.score_batch(["Bitcoin rally continues"])
+        self.assertAlmostEqual(res_fb[0][0], 0.80, places=4)
+        self.assertEqual(ens_fb_only.engine_name, "finbert (gemini-fallback)")
+
+    def test_custom_demo_portfolio_and_sell_simulator(self) -> None:
+        from core.models import AssetHolding
+        from modules.sell_simulator import simulate_portfolio_sale
+        from ui.sidebar import merge_demo_position
+
+        # 1. Budowanie własnego portfela demo po kolei z automatycznym uśrednianiem ceny zakupu (DCA)
+        draft: list[dict] = []
+        draft = merge_demo_position(draft, "bitcoin", "BTC", 0.1, 60000.0, is_stablecoin=False, average_existing=True)
+        draft = merge_demo_position(draft, "bitcoin", "BTC", 0.1, 80000.0, is_stablecoin=False, average_existing=True)
+        draft = merge_demo_position(draft, "tether", "USDT", 2000.0, 1.0, is_stablecoin=True, average_existing=True)
+        self.assertEqual(len(draft), 2)
+        btc_row = next(p for p in draft if p["coingecko_id"] == "bitcoin")
+        self.assertAlmostEqual(btc_row["balance"], 0.2, places=6)
+        self.assertAlmostEqual(btc_row["avg_buy_price"], 70000.0, places=2)
+
+        # 2. WalletConnector wczytuje własny portfel demo
+        conn = WalletConnector()
+        custom_loaded = conn.fetch_wallet_holdings(use_demo_fallback=True, custom_demo_holdings=draft)
+        self.assertEqual({x["symbol"] for x in custom_loaded}, {"BTC", "USDT"})
+        self.assertIn("Własny portfel demo", conn.last_status_message)
+
+        # 3. Symulator sprzedaży What-If (USDT vs Fiat 19% PIT-38 vs PAXG)
+        btc_df = _generate_synthetic_history("bitcoin", days=90)
+        eth_df = _generate_synthetic_history("ethereum", days=90)
+        paxg_df = _generate_synthetic_history("pax-gold", days=90)
+        btc_p = 90000.0
+        eth_p = 3000.0
+        holdings = [
+            AssetHolding(symbol="BTC", coingecko_id="bitcoin", balance=0.2, is_stablecoin=False, price_usd=btc_p, value_usd=18000.0, avg_buy_price=70000.0),
+            AssetHolding(symbol="ETH", coingecko_id="ethereum", balance=2.0, is_stablecoin=False, price_usd=eth_p, value_usd=6000.0, avg_buy_price=2500.0),
+            AssetHolding(symbol="USDT", coingecko_id="tether", balance=2000.0, is_stablecoin=True, price_usd=1.0, value_usd=2000.0),
+        ]
+        histories = {"bitcoin": btc_df, "ethereum": eth_df, "pax-gold": paxg_df}
+        cb_map = {"bitcoin": 70000.0, "ethereum": 2500.0}
+
+        sim_usdt = simulate_portfolio_sale(
+            holdings=holdings,
+            price_histories=histories,
+            decision_cfg=DecisionConfig(),
+            cost_basis_map=cb_map,
+            sell_asset_id="bitcoin",
+            sell_pct=50.0,
+            destination="usdt",
+            fee_pct=0.10,
+        )
+        self.assertIsNotNone(sim_usdt)
+        assert sim_usdt is not None
+        self.assertAlmostEqual(sim_usdt.sell_qty, 0.1, places=6)
+        self.assertAlmostEqual(sim_usdt.sell_value_usd, 9000.0, places=2)
+        self.assertEqual(sim_usdt.estimated_tax_usd, 0.0)
+        self.assertIsNotNone(sim_usdt.realized_pnl_usd)
+        self.assertGreater(sim_usdt.realized_pnl_usd or 0.0, 1900.0)
+        self.assertGreater(sim_usdt.after_cash_pct, sim_usdt.before_cash_pct)
+        self.assertLess(sim_usdt.after_var_pct, sim_usdt.before_var_pct)
+        self.assertEqual({x["symbol"] for x in sim_usdt.after_holdings_dicts}, {"BTC", "ETH", "USDT"})
+
+        sim_fiat = simulate_portfolio_sale(
+            holdings=holdings,
+            price_histories=histories,
+            decision_cfg=DecisionConfig(),
+            cost_basis_map=cb_map,
+            sell_asset_id="bitcoin",
+            sell_pct=50.0,
+            destination="fiat",
+            fee_pct=0.10,
+        )
+        self.assertIsNotNone(sim_fiat)
+        assert sim_fiat is not None
+        self.assertAlmostEqual(sim_fiat.estimated_tax_usd, round((sim_fiat.realized_pnl_usd or 0.0) * 0.19, 2), places=2)
+        self.assertLess(sim_fiat.after_total_usd, sim_fiat.before_total_usd)
+
+        sim_paxg = simulate_portfolio_sale(
+            holdings=holdings,
+            price_histories=histories,
+            decision_cfg=DecisionConfig(),
+            cost_basis_map=cb_map,
+            sell_asset_id="bitcoin",
+            sell_pct=50.0,
+            destination="paxg",
+            paxg_price=2700.0,
+        )
+        self.assertIsNotNone(sim_paxg)
+        assert sim_paxg is not None
+        self.assertEqual(sim_paxg.estimated_tax_usd, 0.0)
+        self.assertIn("PAXG", {x["symbol"] for x in sim_paxg.after_holdings_dicts})
+
+    def test_position_sl_tp_alerts_and_gemini_pnl_context(self) -> None:
+        from unittest.mock import patch
+        from core.models import AssetHolding, PortfolioRiskSummary
+        from modules.cognitive import GeminiRationaleProvider
+        from modules.notifier import NotificationManager
+        from modules.sell_simulator import evaluate_position_sl_tp
+
+        holdings = [
+            AssetHolding(
+                symbol="BTC", coingecko_id="bitcoin", balance=0.1, is_stablecoin=False,
+                price_usd=78000.0, value_usd=7800.0, avg_buy_price=100000.0,
+                unrealized_pnl_usd=-2200.0, unrealized_pnl_pct=-22.0,
+            ),
+            AssetHolding(
+                symbol="SOL", coingecko_id="solana", balance=10.0, is_stablecoin=False,
+                price_usd=210.0, value_usd=2100.0, avg_buy_price=140.0,
+                unrealized_pnl_usd=700.0, unrealized_pnl_pct=50.0,
+            ),
+            AssetHolding(
+                symbol="ETH", coingecko_id="ethereum", balance=1.0, is_stablecoin=False,
+                price_usd=3100.0, value_usd=3100.0, avg_buy_price=3000.0,
+                unrealized_pnl_usd=100.0, unrealized_pnl_pct=3.3,
+            ),
+        ]
+        rules = {"enabled": True, "stop_loss_pct": -15.0, "take_profit_pct": 35.0}
+        trigs = evaluate_position_sl_tp(holdings, rules=rules)
+        self.assertEqual(set(trigs.keys()), {"bitcoin", "solana"})
+        self.assertEqual(trigs["bitcoin"]["status"], "STOP_LOSS")
+        self.assertEqual(trigs["solana"]["status"], "TAKE_PROFIT")
+        self.assertEqual(evaluate_position_sl_tp(holdings, rules={"enabled": False}), {})
+
+        # Emisja alertów SL/TP przez NotificationManager
+        nm = NotificationManager(db=self.db, channels=[])
+        emitted = nm.evaluate_and_emit_alerts(
+            recommendations=[],
+            portfolio_risk=PortfolioRiskSummary(total_value_usd=13000.0),
+            macro=BehavioralMacroSnapshot(),
+            dispatch_external=False,
+            holdings=holdings,
+            position_risk_rules=rules,
+        )
+        cats = {a.category for a in emitted}
+        self.assertIn("STOP_LOSS", cats)
+        self.assertIn("TAKE_PROFIT", cats)
+
+        # Jednolite źródło prawdy collect_active_alerts (deduplikacja + przycisk OK dla SL/TP i efektu dyspozycji)
+        from types import SimpleNamespace
+        from modules.sell_simulator import collect_active_alerts, dismiss_all_active_alerts, dismiss_position_alert
+
+        self.db.save_setting("position_risk_rules", rules)
+        fake_cycle = SimpleNamespace(
+            holdings=holdings,
+            portfolio_risk=PortfolioRiskSummary(
+                total_value_usd=13000.0,
+                disposition_effect_warning="Uwaga na efekt dyspozycji: BTC (-22%).",
+            ),
+        )
+        bundle = collect_active_alerts(self.db, fake_cycle)
+        # 2 live SL/TP + 1 efekt dyspozycji = 3 (duplikaty SL/TP z bazy zostały scalone!)
+        self.assertEqual(bundle["total_count"], 3)
+        first_live = bundle["live_alerts"][0]
+        dismiss_position_alert(self.db, first_live["dismiss_key"], first_live["matching_db_ids"])
+        bundle_after_one = collect_active_alerts(self.db, fake_cycle)
+        self.assertEqual(bundle_after_one["total_count"], 2)
+        dismiss_all_active_alerts(self.db, bundle_after_one)
+        self.assertEqual(collect_active_alerts(self.db, fake_cycle)["total_count"], 0)
+
+        # Kontekst avg_buy_price / unrealized_pnl_pct / sl_tp_trigger trafia do promptu Gemini AI
+        captured_prompts: list[str] = []
+        def _fake_gem(prompt: str, **kwargs):
+            captured_prompts.append(prompt)
+            return ('{"portfolio_summary": "OK", "rationales": {"bitcoin": "**Wniosek Gemini:** Test"}}', "gemini-2.5-flash", "")
+
+        gem = GeminiRationaleProvider(api_key="demo_key")
+        with patch("modules.cognitive.call_gemini_generate_content", side_effect=_fake_gem):
+            rats, summary = gem.generate_batch_rationales(
+                items=[
+                    {
+                        "coingecko_id": "bitcoin",
+                        "symbol": "BTC",
+                        "scope": "PORTFOLIO",
+                        "action": "SPRZEDAJ",
+                        "protective_override": False,
+                        "rule_triggered": "BEARISH_CONSENSUS",
+                        "technical_score": -0.45,
+                        "sentiment_score": -0.20,
+                        "avg_buy_price": 100000.0,
+                        "current_price": 78000.0,
+                        "unrealized_pnl_pct": -22.0,
+                        "unrealized_pnl_usd": -2200.0,
+                        "sl_tp_trigger": "STOP_LOSS",
+                        "sl_tp_threshold_pct": -15.0,
+                    }
+                ],
+                macro_snapshot=BehavioralMacroSnapshot(),
+                portfolio_summary_data={"total_value_usd": 13000.0, "total_unrealized_pnl_pct": -10.8},
+            )
+            self.assertEqual(summary, "OK")
+            self.assertIn("bitcoin", rats)
+            self.assertTrue(captured_prompts)
+            self.assertIn('"avg_buy_price": 100000.0', captured_prompts[0])
+            self.assertIn('"unrealized_pnl_pct": -22.0', captured_prompts[0])
+            self.assertIn('"sl_tp_trigger": "STOP_LOSS"', captured_prompts[0])
+
+    def test_sp500_benchmark_in_single_and_portfolio_backtest(self) -> None:
+        from testing.simulator import BacktestSimulator, PortfolioBacktestSimulator
+
+        btc_df = _generate_synthetic_history("bitcoin", days=90)
+        eth_df = _generate_synthetic_history("ethereum", days=90)
+        # Symulujemy sesje giełdowe S&P 500 (tylko dni robocze pon–pt, wzrost z 5000 do 5500 -> +10%)
+        all_days = pd.to_datetime(btc_df["timestamp"], utc=True)
+        wk_days = [d for d in all_days if d.weekday() < 5]
+        sp_prices = np.linspace(5000.0, 5500.0, len(wk_days))
+        sp500_df = pd.DataFrame({
+            "timestamp": wk_days,
+            "open": sp_prices,
+            "high": sp_prices * 1.005,
+            "low": sp_prices * 0.995,
+            "price": sp_prices,
+            "volume": [1_000_000.0] * len(wk_days),
+        })
+
+        # 1. Backtest pojedynczego aktywa z S&P 500
+        sim = BacktestSimulator()
+        bt = sim.run_comparison(
+            asset_id="bitcoin",
+            symbol="BTC",
+            price_df=btc_df,
+            initial_capital=10_000.0,
+            sp500_df=sp500_df,
+        )
+        self.assertIn("sp500_benchmark", bt.equity_df.columns)
+        self.assertEqual(len(bt.reports), 4)
+        self.assertIn("S&P 500", bt.reports[3].strategy_name)
+        self.assertAlmostEqual(bt.reports[3].total_return_pct, 10.0, delta=0.5)
+        self.assertTrue(any("S&P 500" in r.strategy_name for r in bt.oos_reports))
+
+        # 2. Backtest wieloaktywowy portfela z S&P 500 + CAPM
+        psim = PortfolioBacktestSimulator()
+        pbt = psim.run_portfolio_backtest(
+            price_histories={"bitcoin": btc_df, "ethereum": eth_df, "sp500": sp500_df},
+            target_weights={"bitcoin": 0.6, "ethereum": 0.4},
+            initial_capital=10_000.0,
+        )
+        self.assertIn("benchmark_sp500", pbt.equity_df.columns)
+        sp_reps = [r for r in pbt.benchmark_reports if "S&P 500" in r.strategy_name]
+        self.assertEqual(len(sp_reps), 1)
+        self.assertIn(sp_reps[0].strategy_name, pbt.capm_metrics)
+        self.assertAlmostEqual(sp_reps[0].total_return_pct, 10.0, delta=0.5)
+
+    def test_econometric_event_study_ols_assumptions_and_t_test(self) -> None:
+        from testing.events_study import EventMarker
+        from testing.events_study_stats import (
+            jarque_bera_test,
+            run_econometric_event_study,
+            run_ols_with_diagnostics,
+            student_t_two_sided_pvalue,
+        )
+
+        # 1. Dokładność rozkładu t-Studenta (t=2.26216 dla df=9 daje p≈0.05)
+        self.assertAlmostEqual(student_t_two_sided_pvalue(2.26216, 9), 0.05, delta=0.001)
+        self.assertAlmostEqual(student_t_two_sided_pvalue(0.0, 15), 1.0, delta=1e-6)
+
+        # 2. OLS odzyskuje prawdziwą Betę ≈ 1.2 i wykrywa celowo wstrzykniętą heteroskedastyczność (BP/White)
+        rng = np.random.default_rng(42)
+        n_obs = 140
+        xm = rng.normal(0.0005, 0.02, size=n_obs)
+        # Wariancja błędu rośnie wyraźnie z |xm| -> silna heteroskedastyczność
+        eps_het = rng.normal(0.0, 0.004 + 0.45 * np.abs(xm))
+        yi = 0.001 + 1.2 * xm + eps_het
+        ols = run_ols_with_diagnostics(yi, xm)
+        self.assertTrue(ols["valid"])
+        self.assertAlmostEqual(ols["beta"], 1.2, delta=0.18)
+        self.assertGreater(ols["r_squared"], 0.45)
+        self.assertLess(min(ols["bp_pvalue"], ols["white_pvalue"]), 0.05)
+        self.assertGreater(ols["se_beta_hc3"], 0.0)
+
+        # Jarque-Bera odrzuca silnie skośną/grubogonową próbkę
+        _, jb_p_heavy = jarque_bera_test(np.concatenate([rng.normal(0, 1, 80), np.array([12.0, 14.0, -11.0])]))
+        self.assertLess(jb_p_heavy, 0.05)
+
+        # 3. Pełne Event Study z celowym dodatnim szokiem +6% w dniach zdarzeń -> istotny t-Student i Wilcoxon
+        dates = pd.date_range("2025-01-01", periods=150, freq="D", tz="UTC")
+        rng2 = np.random.default_rng(123)
+        mkt_ret = rng2.normal(0.0003, 0.012, size=150)
+        asset_ret = 0.0002 + 1.15 * mkt_ret + rng2.normal(0.0, 0.006, size=150)
+        event_indices = [55, 68, 80, 92, 105, 118, 130, 140]
+        for idx in event_indices:
+            asset_ret[idx] += 0.06  # +6% abnormal return w dniu t=0
+
+        mkt_prices = 100.0 * np.cumprod(1.0 + mkt_ret)
+        asset_prices = 100.0 * np.cumprod(1.0 + asset_ret)
+        bench_df = pd.DataFrame({"timestamp": dates, "price": mkt_prices})
+        price_df = pd.DataFrame({"timestamp": dates, "price": asset_prices})
+
+        markers = [
+            EventMarker(
+                timestamp=dates[idx],
+                price=float(asset_prices[idx]),
+                title=f"Positive ETF shock #{k}",
+                url="https://example.com",
+                source="CoinDesk",
+                source_type="NEWS",
+                sentiment_score=0.6,
+                gpr_adjusted_score=0.6,
+                sentiment_label="POSITIVE",
+                is_geopolitical=False,
+                return_1d_pct=6.0,
+                abnormal_return_1d_pct=6.0,
+                car_3d_pct=6.0,
+                is_anomaly=True,
+                reason_tag="Zdarzenie NLP",
+                daily_move_pct=6.0,
+            )
+            for k, idx in enumerate(event_indices)
+        ]
+
+        res = run_econometric_event_study(
+            price_df=price_df,
+            markers=markers,
+            asset_id="ethereum",
+            symbol="ETH",
+            benchmark_df=bench_df,
+            benchmark_name="BTC",
+            event_window=(-1, 1),
+            estimation_days=40,
+        )
+        self.assertTrue(res.valid)
+        self.assertEqual(res.events_count, len(event_indices))
+        self.assertIn("Model Rynkowy OLS", res.model_type)
+        self.assertGreater(res.caar_pct, 4.0)
+        self.assertLess(res.p_student_caar, 0.05)
+        self.assertLess(res.wilcoxon_p_value, 0.05)
+        self.assertLess(res.bmp_p_value, 0.05)
+        self.assertEqual(len(res.assumptions), 5)
+        self.assertEqual(len(res.day_profile), 3)
+
+    def test_architecture_flow_animation_html_builder(self) -> None:
+        from ui.view_architecture_flow import build_architecture_flow_html, build_general_pictorial_flow_html
+
+        # 1. Obrazkowy model ogólny (2 scenariusze: Zgodny wzrost + Blokada Ochronna)
+        pic_html = build_general_pictorial_flow_html()
+        self.assertIn("<!DOCTYPE html>", pic_html)
+        self.assertIn("pic-svg", pic_html)
+        self.assertIn("sc-harmony", pic_html)
+        self.assertIn("sc-shock", pic_html)
+        self.assertIn("scale-beam", pic_html)
+        self.assertIn("shield-card", pic_html)
+        self.assertIn("nlp-scanner", pic_html)
+        self.assertIn("TYLKO DO ODCZYTU", pic_html)
+        self.assertIn("requestAnimationFrame", pic_html)
+
+        # 2. Tryb na żywych danych dla konkretnego aktywa
+        html_doc = build_architecture_flow_html(
+            {
+                "symbol": "BTC",
+                "name": "Bitcoin",
+                "price_str": "$47,397.65",
+                "action": "WSTRZYMAJ SIĘ",
+                "confidence": 0.82,
+                "technical_score": 0.34,
+                "sentiment_score": -0.48,
+                "combined_score": -0.15,
+                "fear_greed": 22.0,
+                "fg_modifier": 0.40,
+                "gpr_value": 145.0,
+                "gpr_spike_ratio": 1.45,
+                "gpr_is_elevated": True,
+                "protective_override": True,
+                "rule_triggered": "PROTECTIVE_OVERRIDE",
+                "rsi": 58.2,
+                "trend": "UPTREND",
+                "var95": 3.4,
+                "nlp_engine": "finbert+gemini (55/45)",
+                "news_count": 14,
+                "top_headline": "Tariff escalation rattles crypto markets",
+                "rationale_engine": "Gemini AI (gemini-2.5-flash)",
+                "weight_technical": 0.50,
+                "weight_sentiment": 0.35,
+                "weight_fear_greed": 0.15,
+            }
+        )
+        self.assertIn("<!DOCTYPE html>", html_doc)
+        self.assertIn("arch-svg", html_doc)
+        self.assertIn("BTC", html_doc)
+        self.assertIn("WSTRZYMAJ SIĘ", html_doc)
+        self.assertIn("FinBERT + Gemini AI", html_doc)
+        self.assertIn("BLOKADA AKTYWNA!", html_doc)
+        self.assertIn("HUMAN-IN-THE-LOOP", html_doc)
+        self.assertIn("requestAnimationFrame", html_doc)
+
+    def test_sidebar_user_and_thesis_guides_content(self) -> None:
+        from unittest.mock import patch
+        from modules.notifier import EmailSMTPChannel
+        from ui.guides_dialogs import (
+            HOSTING_SECRETS_TOML_EXAMPLE,
+            _render_guide_cards_html,
+            get_thesis_guide_content,
+            get_user_guide_content,
+        )
+
+        user_g = get_user_guide_content()
+        self.assertIn("Szybki start", user_g)
+        self.assertIn("Mapa zakładek", user_g)
+        self.assertIn("Bezpieczeństwo i nadzór", user_g)
+        # Sekcja hostingu/konfiguracji usunięta z Instrukcji obsługi (trafiła wyłącznie do Konfiguracji AI / E-mail)
+        self.assertNotIn("Podpięcie AI, E-mail i Hosting", user_g)
+        full_user_html = "".join(_render_guide_cards_html(v) for v in user_g.values())
+        self.assertNotIn("Streamlit Community Cloud", full_user_html)
+        self.assertNotIn("SMTP_PASSWORD", full_user_html)
+        self.assertIn("Event Study", full_user_html)
+        self.assertIn("GEMINI_API_KEY", HOSTING_SECRETS_TOML_EXAMPLE)
+        self.assertIn("SMTP_PASSWORD", HOSTING_SECRETS_TOML_EXAMPLE)
+        for sec_cards in user_g.values():
+            rendered = _render_guide_cards_html(sec_cards)
+            self.assertIn("<div", rendered)
+            self.assertNotIn("**", rendered)
+
+        thesis_g = get_thesis_guide_content()
+        self.assertEqual(len(thesis_g), 5)
+        self.assertIn("4. Badania UX, XAI i HITL", thesis_g)
+        full_thesis_html = "".join(_render_guide_cards_html(v) for v in thesis_g.values())
+        for kw in (
+            "MPT", "CAPM", "Event Study", "heteroskedastyczność", "Wilcoxona",
+            "Blokada Ochronna", "Human-in-the-Loop", "System Usability Scale",
+            "NASA-TLX", "automation bias", "Analiza wrażliwości",
+        ):
+            self.assertIn(kw, full_thesis_html)
+        self.assertNotIn("**", full_thesis_html)
+
+        # Priorytet bezpiecznych sekretów po stronie serwera dla SMTP (Zero-Config na hostingu)
+        mock_srv = {
+            "host": "smtp.gmail.com",
+            "port": 587,
+            "user": "owner@gmail.com",
+            "password": "app-password-16ch",
+            "sender": "owner@gmail.com",
+            "default_recipient": "",
+            "managed_by_server": True,
+        }
+        with patch("modules.notifier.get_smtp_server_config", return_value=mock_srv):
+            ch = EmailSMTPChannel.from_db_or_env(self.db, recipient_override="promotor@uczelnia.pl")
+            self.assertTrue(ch.server_managed)
+            self.assertTrue(ch.is_configured())
+            self.assertEqual(ch.recipient, "promotor@uczelnia.pl")
+            self.assertEqual(ch.host, "smtp.gmail.com")
+
+    def test_enriched_recommendations_and_digest_report_cards(self) -> None:
+        from core.models import AssetHolding, PortfolioRiskSummary, Recommendation, TechnicalSignals
+        from modules.cognitive import TemplateRationaleProvider
+        from modules.notifier import NotificationManager
+
+        rec = Recommendation(
+            coingecko_id="solana",
+            symbol="SOL",
+            scope="PORTFOLIO",
+            action="SPRZEDAJ",
+            confidence=0.76,
+            combined_score=-0.38,
+            technical_score=-0.52,
+            sentiment_score=-0.22,
+            fear_greed_value=24.0,
+            gpr_value=112.0,
+            gpr_spike_ratio=1.10,
+            rule_triggered="BEARISH_CONSENSUS",
+            current_price=58.18,
+        )
+        tech = TechnicalSignals(
+            coingecko_id="solana",
+            symbol="SOL",
+            current_price=58.18,
+            rsi=29.4,
+            rsi_signal="OVERSOLD",
+            macd_signal="BELOW_ZERO",
+            trend_direction="DOWNTREND",
+            var_95_daily_pct=4.8,
+            technical_score=-0.52,
+        )
+        macro = BehavioralMacroSnapshot(
+            fear_greed_value=24.0,
+            fear_greed_label="Extreme Fear",
+            gpr_value=112.0,
+            gpr_ma_30=102.0,
+            gpr_spike_ratio=1.10,
+            gpr_is_elevated=False,
+        )
+        provider = TemplateRationaleProvider()
+        rec.rationale = provider.generate_rationale(
+            recommendation=rec,
+            technical_details=tech.to_dict(),
+            cognitive_details={"top_headlines": [{"source": "CoinDesk", "title": "Solana outflows accelerate", "gpr_adjusted": -0.35}]},
+            macro_snapshot=macro,
+        )
+        self.assertIn("**Wniosek i plan działania:**", rec.rationale)
+        self.assertIn("**Technika i ryzyko:**", rec.rationale)
+        self.assertIn("**Sentyment i makro:**", rec.rationale)
+        self.assertIn("**Co zmieni decyzję:**", rec.rationale)
+        self.assertIn("Plan HITL:", rec.rationale)
+
+        holding = AssetHolding(
+            symbol="SOL",
+            coingecko_id="solana",
+            balance=18.0,
+            is_stablecoin=False,
+            price_usd=58.18,
+            value_usd=1047.24,
+            avg_buy_price=77.0,
+            unrealized_pnl_usd=-338.76,
+            unrealized_pnl_pct=-24.4,
+        )
+        nm = NotificationManager(db=self.db, channels=[])
+        _, html_body, text_body = nm.build_digest_report(
+            portfolio_risk=PortfolioRiskSummary(total_value_usd=10000.0, liquid_share_pct=20.0, var_95_daily_pct=3.4),
+            macro=macro,
+            recommendations=[rec],
+            alerts=[],
+            opportunities=[],
+            holdings=[holding],
+            technical_signals={"solana": tech},
+            position_risk_rules={"enabled": True, "stop_loss_pct": -15.0, "take_profit_pct": 40.0},
+        )
+        self.assertIn("RSI / VaR 1D", html_body)
+        self.assertIn("Twoja pozycja:", html_body)
+        self.assertIn("STOP-LOSS", html_body)
+        self.assertIn("Wniosek i plan działania", html_body)
+        self.assertIn("Co zmieni decyzję", html_body)
+        self.assertNotIn("**", html_body)
+        self.assertIn("Twoja pozycja:", text_body)
+        self.assertIn("Co zmieni decyzję:", text_body)
+
+    def test_rigorous_scientific_math_audit(self) -> None:
+        """
+        Rygorystyczny audyt matematyczny i ekonometryczny (weryfikacja wobec niezależnych wzorów zamkniętych):
+        1) Sharpe, Sortino (semi-odchylenie po wszystkich N), Max Drawdown i CAGR,
+        2) Historyczny VaR 95%, CVaR 95%, HHI oraz redukcja ryzyka przez bufor gotówki (USDT),
+        3) Ścisły brak look-ahead bias w BacktestSimulator (zmiana przyszłości nie zmienia przeszłych sygnałów),
+        4) Uczciwy dryf wag w PortfolioBacktestSimulator (bez ukrytego darmowego dziennego rebalansowania),
+        5) Dokładna wariancja prognozy wielodniowego CAR (Campbell-Lo-MacKinlay 1997) + brak przecieku post-event,
+        6) Prawidłowa annualizacja sesyjna (252 dni) benchmarku S&P 500 bez rozmywania weekendowymi zerami.
+        """
+        import math
+        from core.models import AssetHolding
+        from modules.analytical import AnalyticalEngine
+        from testing.events_study import EventMarker
+        from testing.events_study_stats import run_econometric_event_study
+        from testing.metrics import evaluate_strategy_performance
+        from testing.simulator import BacktestSimulator, PortfolioBacktestSimulator
+
+        # 1. Zamknięte wzory: Max Drawdown, Sharpe, Sortino (Sortino & Price, 1994)
+        eq = pd.Series([100.0, 110.0, 99.0, 108.9, 119.79, 113.8005, 125.18055])
+        rep = evaluate_strategy_performance("Audit", eq, risk_free_annual=0.0, periods_per_year=365)
+        rets = eq.pct_change().dropna().values
+        expected_tot = (eq.iloc[-1] / eq.iloc[0] - 1.0) * 100.0
+        expected_dd = ((99.0 - 110.0) / 110.0) * 100.0  # -10.0%
+        expected_sharpe = (np.mean(rets) / np.std(rets, ddof=1)) * math.sqrt(365)
+        downside = np.minimum(0.0, rets)
+        expected_sortino = (np.mean(rets) / math.sqrt(np.mean(downside ** 2))) * math.sqrt(365)
+        self.assertAlmostEqual(rep.total_return_pct, expected_tot, places=2)
+        self.assertAlmostEqual(rep.max_drawdown_pct, expected_dd, places=2)
+        self.assertAlmostEqual(rep.sharpe_ratio, expected_sharpe, places=2)
+        self.assertAlmostEqual(rep.sortino_ratio, expected_sortino, places=2)
+
+        # 2. HHI i proporcjonalne obniżenie VaR/Bety przez bufor gotówkowy (50% BTC + 50% USDT)
+        btc_df = _generate_synthetic_history("bitcoin", days=100)
+        eng = AnalyticalEngine()
+        holdings_100 = [
+            AssetHolding(symbol="BTC", coingecko_id="bitcoin", balance=1.0, is_stablecoin=False, price_usd=10000.0, value_usd=10000.0),
+        ]
+        holdings_50_50 = [
+            AssetHolding(symbol="BTC", coingecko_id="bitcoin", balance=0.5, is_stablecoin=False, price_usd=10000.0, value_usd=5000.0),
+            AssetHolding(symbol="USDT", coingecko_id="tether", balance=5000.0, is_stablecoin=True, price_usd=1.0, value_usd=5000.0),
+        ]
+        r_full, _ = eng.analyze_portfolio_risk(holdings_100, {"bitcoin": btc_df})
+        r_half, _ = eng.analyze_portfolio_risk(holdings_50_50, {"bitcoin": btc_df})
+        self.assertAlmostEqual(r_full.hhi_concentration, 1.0, places=3)
+        self.assertAlmostEqual(r_half.hhi_concentration, 0.5, places=3)  # 0.5^2 + 0.5^2
+        self.assertAlmostEqual(r_full.beta_vs_btc, 1.0, places=2)
+        self.assertAlmostEqual(r_half.beta_vs_btc, 0.5, places=2)
+        self.assertAlmostEqual(r_half.var_95_daily_pct, r_full.var_95_daily_pct * 0.5, delta=0.05)
+
+        # 3. Ścisły dowód braku look-ahead bias (zmiana cen w dniach 65..99 NIE zmienia sygnałów w dniach 0..64)
+        sim = BacktestSimulator()
+        bt_orig = sim.run_comparison("bitcoin", "BTC", btc_df, initial_capital=10_000.0)
+        btc_mut = btc_df.copy()
+        btc_mut.loc[btc_mut.index >= 65, "price"] = btc_mut.loc[btc_mut.index >= 65, "price"] * 0.25
+        btc_mut.loc[btc_mut.index >= 65, "high"] = btc_mut.loc[btc_mut.index >= 65, "high"] * 0.25
+        btc_mut.loc[btc_mut.index >= 65, "low"] = btc_mut.loc[btc_mut.index >= 65, "low"] * 0.25
+        btc_mut.loc[btc_mut.index >= 65, "open"] = btc_mut.loc[btc_mut.index >= 65, "open"] * 0.25
+        bt_mut = sim.run_comparison("bitcoin", "BTC", btc_mut, initial_capital=10_000.0)
+        self.assertEqual(
+            bt_orig.equity_df["ai_position"].iloc[:65].tolist(),
+            bt_mut.equity_df["ai_position"].iloc[:65].tolist(),
+        )
+        self.assertEqual(
+            bt_orig.equity_df["tech_position"].iloc[:65].tolist(),
+            bt_mut.equity_df["tech_position"].iloc[:65].tolist(),
+        )
+
+        # 4. Uczciwy dryf wag w PortfolioBacktestSimulator (przy ciągłym 100% zainwestowaniu AI == Buy & Hold!)
+        dates_bull = pd.date_range("2025-01-01", periods=70, freq="D", tz="UTC")
+        p_fast = 100.0 * np.cumprod(np.full(70, 1.015))   # +1.5%/dzień -> silna hossa bez wyjść
+        p_slow = 100.0 * np.cumprod(np.full(70, 1.003))   # +0.3%/dzień -> różny dryf wag niż p_fast
+        df_fast = pd.DataFrame({"timestamp": dates_bull, "open": p_fast, "high": p_fast * 1.005, "low": p_fast * 0.995, "price": p_fast, "volume": 1e6})
+        df_slow = pd.DataFrame({"timestamp": dates_bull, "open": p_slow, "high": p_slow * 1.005, "low": p_slow * 0.995, "price": p_slow, "volume": 1e6})
+        psim = PortfolioBacktestSimulator()
+        pbt_bull = psim.run_portfolio_backtest(
+            price_histories={"bitcoin": df_fast, "ethereum": df_slow},
+            target_weights={"bitcoin": 0.5, "ethereum": 0.5},
+            initial_capital=10_000.0,
+        )
+        if pbt_bull.avg_safe_haven_share_pct == 0.0:
+            self.assertAlmostEqual(
+                float(pbt_bull.equity_df["hybrid_ai_portfolio"].iloc[-1]),
+                float(pbt_bull.equity_df["buy_and_hold"].iloc[-1]),
+                delta=0.5,
+            )
+
+        # 5. Dokładna wariancja wielodniowego CAR (Campbell-Lo-MacKinlay 1997) + brak przecieku post-event
+        rng = np.random.default_rng(77)
+        n_es = 100
+        dates_es = pd.date_range("2025-01-01", periods=n_es, freq="D", tz="UTC")
+        r_es = rng.normal(0.0005, 0.01, size=n_es)
+        r_es[40] += 0.05
+        r_es[60] += 0.05
+        r_es[80] += 0.05
+        px_es = 100.0 * np.cumprod(1.0 + r_es)
+        es_df = pd.DataFrame({"timestamp": dates_es, "price": px_es})
+        mk_es = [
+            EventMarker(
+                timestamp=dates_es[idx],
+                price=float(px_es[idx]),
+                title=f"Event #{idx}",
+                url="",
+                source="CoinDesk",
+                source_type="NEWS",
+                sentiment_score=0.5,
+                gpr_adjusted_score=0.5,
+                sentiment_label="POSITIVE",
+                is_geopolitical=False,
+                return_1d_pct=5.0,
+                abnormal_return_1d_pct=5.0,
+                car_3d_pct=5.0,
+                is_anomaly=True,
+                reason_tag="NLP",
+                daily_move_pct=5.0,
+            )
+            for idx in (5, 40, 60, 80)  # idx=5 ma tylko 3 sesje pre-event -> musi zostać pominięte (zero wycieku post-event!)
+        ]
+        es_res = run_econometric_event_study(
+            price_df=es_df,
+            markers=mk_es,
+            asset_id="bitcoin",
+            symbol="BTC",
+            benchmark_df=None,
+            event_window=(-1, 1),
+            estimation_days=30,
+        )
+        self.assertTrue(es_res.valid)
+        self.assertEqual(es_res.events_count, 3)  # idx=5 ściśle pominięte!
+        # Niezależna weryfikacja SCAR dla zdarzenia idx=40 (okno estymacji [9..38], L1=30, L2=3):
+        df_chk = es_df.copy()
+        df_chk["ret"] = df_chk["price"].pct_change()
+        est_y = df_chk.iloc[9:39]["ret"].values  # 30 sesji ściśle przed t1=39
+        ev_y = df_chk.iloc[39:42]["ret"].values   # 3 sesje okna [-1, +1]
+        mu_e = float(np.mean(est_y))
+        sd_e = float(np.std(est_y, ddof=1))
+        car_40 = float(np.sum(ev_y - mu_e))
+        # Campbell-Lo-MacKinlay: Var(CAR) = sigma^2 * L2 * (1 + L2 / L1) = sd_e^2 * 3 * (1 + 3/30)
+        se_car_40 = sd_e * math.sqrt(3.0 * (1.0 + 3.0 / 30.0))
+        expected_scar_40 = round(car_40 / se_car_40, 3)
+        self.assertAlmostEqual(es_res.event_table[0]["scar"], expected_scar_40, delta=0.002)
+
+        # 6. Sesyjna (252 dni) annualizacja zmienności S&P 500 bez zaniżania weekendami
+        all_d = pd.to_datetime(btc_df["timestamp"], utc=True)
+        wk_d = [d for d in all_d if d.weekday() < 5]
+        alt_r = np.array([0.012 if i % 2 == 0 else -0.006 for i in range(len(wk_d))])
+        sp_px = 5000.0 * np.cumprod(1.0 + alt_r)
+        sp_df = pd.DataFrame({"timestamp": wk_d, "open": sp_px, "high": sp_px, "low": sp_px, "price": sp_px, "volume": 1e6})
+        bt_sp = sim.run_comparison("bitcoin", "BTC", btc_df, initial_capital=10_000.0, sp500_df=sp_df)
+        sp_rep = bt_sp.reports[3]
+        expected_sp_vol = float(pd.Series(sp_px).pct_change().dropna().std(ddof=1)) * math.sqrt(252) * 100.0
+        self.assertAlmostEqual(sp_rep.annualized_volatility_pct, expected_sp_vol, delta=0.15)
+
+    def test_universal_ai_module_summary_and_separate_event_study_exports(self) -> None:
+        from unittest.mock import patch
+        from modules.cognitive import PortfolioQAAssistant
+        from ui.view_event_study import render_chart_tab, render_econometric_event_study_tab
+
+        self.assertTrue(callable(render_chart_tab))
+        self.assertTrue(callable(render_econometric_event_study_tab))
+        self.assertIsNot(render_chart_tab, render_econometric_event_study_tab)
+
+        # Fallback offline bez klucza API
+        qa_off = PortfolioQAAssistant(api_key="")
+        txt_off, src_off = qa_off.summarize_module_context(
+            module_name="Event Study · ETH",
+            focus_hint="Streść wynik testu t-Studenta",
+            context_data={"caar_pct": 4.2, "p_student": 0.012},
+            fallback_bullets=["**Wniosek:** CAAR = +4.20% jest statystycznie istotny."],
+        )
+        self.assertIn("CAAR = +4.20%", txt_off)
+        self.assertEqual(src_off, "Lokalny syntezator danych")
+
+        # Ścieżka Gemini AI z zamockowanym klientem HTTP
+        qa_on = PortfolioQAAssistant(api_key="test_key")
+        with patch(
+            "modules.cognitive.call_gemini_generate_content",
+            return_value=("- **Wniosek:** Test t-Studenta potwierdza istotną reakcję.", "gemini-2.5-flash", ""),
+        ):
+            txt_on, src_on = qa_on.summarize_module_context(
+                module_name="Event Study · ETH",
+                focus_hint="Streść wynik testu t-Studenta",
+                context_data={"caar_pct": 4.2, "p_student": 0.012},
+                fallback_bullets=["fallback"],
+            )
+            self.assertIn("Test t-Studenta", txt_on)
+            self.assertIn("Gemini AI", src_on)
+
 
 if __name__ == "__main__":
     unittest.main()

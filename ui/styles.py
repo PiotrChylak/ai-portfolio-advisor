@@ -649,14 +649,106 @@ INDICATOR_HELP: dict[str, dict[str, object]] = {
         "tip": "Weryfikuje szybkość reakcji systemu bez dostępu do przyszłych cen (zero look-ahead bias).",
         "short": "Kontrolowana symulacja gwałtownego krachu (-40%) wywołanego szokiem geopolitycznym (skok GPR + negatywne wiadomości), sprawdzająca szybkość reakcji Blokady Ochronnej Agenta bez dostępu do przyszłych danych.",
     },
+    "z_score": {
+        "tag": "Z-SCORE 60D",
+        "title": "Z-Score ceny (60 dni)",
+        "summary": "Mierzy, o ile odchyleń standardowych (σ) bieżąca cena odchyliła się od swojej 60-dniowej średniej.",
+        "ranges": [
+            ("good", "≤ -1.5σ", "Głębokie statystyczne niedowartościowanie / rabat"),
+            ("neutral", "-1.0σ .. +1.0σ", "Cena w typowym pasmie wahań"),
+            ("bad", "≥ +1.5σ", "Rozciągnięcie w górę — ryzyko realizacji zysków"),
+        ],
+        "tip": "Sama niska cena (np. $1400) nic nie mówi — Z-Score obiektywnie pokazuje, czy kurs jest skrajnie nisko względem własnej historii.",
+        "short": "Odchylenie bieżącej ceny od średniej 60-dniowej w jednostkach odchylenia standardowego (σ). Poniżej -1.5σ oznacza silne statystyczne wyprzedanie.",
+    },
+    "bollinger_b": {
+        "tag": "BB %B",
+        "title": "Bollinger %B (20D, 2σ)",
+        "summary": "Pozycja kursu wewnątrz wstęg Bollingera: 0.0 oznacza dolną wstęgę (wyprzedanie), 1.0 górną wstęgę (wykupienie).",
+        "ranges": [
+            ("good", "≤ 0.15", "Blisko lub poniżej dolnej wstęgi (strefa okazji)"),
+            ("neutral", "0.20 – 0.80", "Wnętrze kanału zmienności"),
+            ("bad", "≥ 0.90", "Przegrzanie przy górnej wstędze"),
+        ],
+        "tip": "Połączenie BB %B < 0.15 z poprawiającym się histogramem MACD pomaga wyłapać moment wyhamowania spadku.",
+        "short": "Pozycja ceny między dolną (0.0) a górną (1.0) wstęgą Bollingera. Wartości poniżej 0.15 wskazują na techniczne wyprzedanie.",
+    },
+    "falling_knife": {
+        "tag": "FILTR RYZYKA",
+        "title": "Filtr „Spadającego Noża” (Falling Knife)",
+        "summary": "Odróżnia dojrzałą okazję powrotu do średniej od aktywa, które mimo niskiej ceny wciąż przyspiesza spadek.",
+        "ranges": [
+            ("good", "Wyhamowanie", "Rosnący histogram MACD lub odbicie RSI — wyższa jakość wejścia"),
+            ("warn", "Spadający nóż", "Cena poniżej SMA20 i pogłębiający się ujemny MACD — ryzyko dalszej przeceny"),
+        ],
+        "tip": "Chroni przed kupowaniem za wcześnie wyłącznie dlatego, że cena spadła o 30–40%. W takiej fazie lepiej czekać na potwierdzenie lub dzielić zakupy (DCA).",
+        "short": "Ostrzega, gdy mimo dużego rabatu i niskiego RSI trend spadkowy nadal przyspiesza (pogłębiający się ujemny MACD lub szok NLP).",
+    },
+    "event_study_t": {
+        "tag": "EVENT STUDY",
+        "title": "Test t-Studenta (CAAR) i metodyka Event Study",
+        "summary": "Weryfikuje statystycznie (H₀: CAAR = 0), czy ponadprzeciętne stopy zwrotu wokół zdarzeń są istotne, czy przypadkowe.",
+        "ranges": [
+            ("good", "p < 0.05", "Reakcja rynku jest statystycznie istotna (odrzucamy H₀)"),
+            ("neutral", "p ≥ 0.05", "Brak dowodów na istotny efekt zdarzeń (szum rynkowy)"),
+            ("gold", "BMP / Wilcoxon", "Testy odporne zalecane przy naruszeniu założeń t-Studenta"),
+        ],
+        "tip": "Zawsze sprawdź najpierw checklistę założeń (normalność, heteroskedastyczność, outliery) przed interpretacją klasycznego t-Studenta.",
+        "short": "Parametryczny test istotności średniego skumulowanego zwrotu ponadprzeciętnego CAAR (MacKinlay, 1997). Wartość p < 0.05 potwierdza statystycznie istotny wpływ zdarzeń.",
+    },
+    "normality_tests": {
+        "tag": "SHAPIRO / JB",
+        "title": "Testy normalności (Shapiro-Francia i Jarque-Bera)",
+        "summary": "Sprawdzają przed testem t-Studenta, czy rozkład CAR / reszt OLS jest zbliżony do rozkładu normalnego Gaussa.",
+        "ranges": [
+            ("good", "p ≥ 0.05", "Brak podstaw do odrzucenia normalności (t-Student poprawny)"),
+            ("bad", "p < 0.05", "Naruszenie normalności — interpretuj test Wilcoxona"),
+        ],
+        "tip": "Rynki kryptowalut często mają tzw. grube ogony — wtedy nieparametryczny test znaków rangowych Wilcoxona jest bardziej wiarygodny.",
+        "short": "Test Shapiro-Francia (W') i Jarque-Bera (chi2) weryfikują założenie normalności rozkładu. Przy p < 0.05 preferuj nieparametryczny test Wilcoxona.",
+    },
+    "ols_assumptions": {
+        "tag": "OLS / DW",
+        "title": "Warunki OLS (Gauss-Markov: DW i Ramsey RESET)",
+        "summary": "Oceniają poprawność Modelu Rynkowego (R_i = α + β·R_m + ε): brak autokorelacji reszt (Durbin-Watson) i liniowość (RESET).",
+        "ranges": [
+            ("good", "DW 1.50 – 2.50", "Brak istotnej autokorelacji reszt (założenie spełnione)"),
+            ("good", "RESET p ≥ 0.05", "Poprawna postać liniowa zależności względem benchmarku"),
+            ("bad", "Poza normą", "Ryzyko zaniżonych błędów standardowych OLS"),
+        ],
+        "tip": "Dla Bitcoina jako benchmark wybieraj S&P 500 (BTC vs BTC redukuje się do modelu stałej średniej).",
+        "short": "Durbin-Watson bliski 2.0 potwierdza brak autokorelacji reszt, a Ramsey RESET (p ≥ 0.05) potwierdza poprawność postaci liniowej modelu rynkowego OLS.",
+    },
+    "heteroskedasticity": {
+        "tag": "BP / WHITE / HC3",
+        "title": "Heteroskedastyczność (Breusch-Pagan, White, HC3 i BMP)",
+        "summary": "Bada, czy wariancja błędu modelu jest stała w czasie. Zmienna zmienność (heteroskedastyczność) zniekształca klasyczne t-statystyki.",
+        "ranges": [
+            ("good", "p_BP i p_White ≥ 0.05", "Homoskedastyczność (stała wariancja reszt)"),
+            ("bad", "p < 0.05", "Heteroskedastyczność — używaj błędów HC3 i testu BMP"),
+        ],
+        "tip": "Test BMP (Boehmer-Musumeci-Poulsen, 1991) standaryzuje CAR przez zmienność, dzięki czemu pozostaje odporny na skoki wariancji.",
+        "short": "Testy Breuscha-Pagana i White'a wykrywają niestałość wariancji reszt OLS. Przy p < 0.05 system automatycznie wylicza odporne błędy HC3 i wskazuje test BMP.",
+    },
+    "outliers_skewness": {
+        "tag": "SKOŚNOŚĆ / IQR",
+        "title": "Skośność, kurtoza i obserwacje odstające (IQR, |Z|>3, Cook)",
+        "summary": "Wykrywa asymetrię rozkładu, grube ogony (leptokurtozę) oraz skrajne sesje mogące sztucznie przesunąć średnią CAAR.",
+        "ranges": [
+            ("good", "|S| ≤ 1, |K| ≤ 3, 0 outl.", "Rozkład symetryczny bez zaburzeń średniej"),
+            ("warn", "Outliery / |K| > 3", "Porównaj wynik z CAAR bez outlierów i medianą"),
+        ],
+        "tip": "Dystans Cooka (D > 4/n) identyfikuje pojedyncze dni sesyjne o nieproporcjonalnie dużym wpływie na nachylenie β w OLS.",
+        "short": "Skośność mierzy asymetrię, kurtoza nadwyżkowa — grube ogony, a reguły 1.5*IQR, |Z|>3 i dystans Cooka wykrywają skrajne obserwacje odstające.",
+    },
 }
 
 GLOSSARY_CATEGORIES: dict[str, list[str]] = {
     ":material/account_balance_wallet: Portfel, Ryzyko i CAPM": ["portfolio_value", "pnl_disposition", "var_95", "var_99", "cvar_95", "hhi", "correlation", "beta", "treynor", "jensens_alpha", "safe_haven"],
-    ":material/candlestick_chart: Analiza Techniczna (OHLC)": ["ohlc", "sma_ema", "ma_crossover", "rsi", "macd", "atr", "adx", "williams_r", "stochastic", "technical_score", "volatility"],
+    ":material/candlestick_chart: Analiza Techniczna (OHLC)": ["ohlc", "sma_ema", "ma_crossover", "rsi", "macd", "atr", "adx", "williams_r", "stochastic", "z_score", "bollinger_b", "technical_score", "volatility"],
     ":material/public: NLP, Makro i GPR": ["sentiment_nlp", "gpr", "fear_greed", "ar_1d", "car_3d"],
-    ":material/shield: Decyzje i HITL": ["combined_score", "confidence", "strong_confirmation", "protective_override", "hitl"],
-    ":material/query_stats: Backtesting i Benchmarki": ["sharpe", "sortino", "calmar", "information_ratio", "max_drawdown", "cagr", "walk_forward", "stress_test", "decision_outcome", "win_rate", "bps", "oos", "gpr_blocks"],
+    ":material/shield: Decyzje, Okazje i HITL": ["combined_score", "confidence", "strong_confirmation", "protective_override", "falling_knife", "hitl"],
+    ":material/query_stats: Backtesting, Event Study i Benchmarki": ["event_study_t", "normality_tests", "ols_assumptions", "heteroskedasticity", "outliers_skewness", "sharpe", "sortino", "calmar", "information_ratio", "max_drawdown", "cagr", "walk_forward", "stress_test", "decision_outcome", "win_rate", "bps", "oos", "gpr_blocks"],
 }
 
 
@@ -686,8 +778,8 @@ def inject_custom_css() -> None:
 
         .block-container {
             max-width: 1280px;
-            padding-top: 1.55rem;
-            padding-bottom: 3rem;
+            padding-top: 2.45rem;
+            padding-bottom: 4.5rem;
             padding-left: 2.2rem;
             padding-right: 2.2rem;
         }
@@ -734,9 +826,9 @@ def inject_custom_css() -> None:
             align-items: flex-end;
             justify-content: space-between;
             flex-wrap: wrap;
-            gap: 12px;
-            padding-bottom: 0.9rem;
-            margin-bottom: 0.75rem;
+            gap: 10px;
+            padding-bottom: 0.72rem;
+            margin-bottom: 0.85rem;
             border-bottom: 2px solid var(--sw-ink);
         }
         .app-hero-kicker {
@@ -786,17 +878,22 @@ def inject_custom_css() -> None:
         }
         .status-chip.alert { border-color: var(--sw-red); color: var(--sw-red); background: #FFF5F6; }
 
-        /* Karty KPI */
+        /* Karty KPI — lżejsze ramki boczne, wyraźny górny akcent kolorystyczny */
         .kpi-card {
             position: relative;
             background: var(--sw-surface);
-            border: 1px solid var(--sw-ink);
+            border: 1px solid #D0D0C8;
+            border-top: 3px solid var(--sw-ink);
             border-radius: 0;
-            padding: 14px 16px;
+            padding: 15px 17px;
             height: 100%;
-            transition: box-shadow 0.12s ease, transform 0.12s ease;
+            transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.14s ease;
         }
+        .kpi-card:has(.kpi-sub.good) { border-top-color: var(--sw-green); }
+        .kpi-card:has(.kpi-sub.warn) { border-top-color: var(--sw-gold); }
+        .kpi-card:has(.kpi-sub.bad) { border-top-color: var(--sw-red); }
         .kpi-card:hover {
+            border-color: var(--sw-ink);
             box-shadow: 3px 3px 0 var(--sw-ink);
             transform: translate(-1px, -1px);
             z-index: 600;
@@ -810,17 +907,19 @@ def inject_custom_css() -> None:
         }
         .kpi-header {
             display: flex;
-            align-items: center;
+            align-items: flex-start;
             justify-content: space-between;
-            gap: 6px;
+            gap: 8px;
             margin-bottom: 8px;
         }
         .kpi-label {
-            font-size: 0.74rem;
+            font-size: 0.71rem;
             text-transform: uppercase;
-            letter-spacing: 0.08em;
+            letter-spacing: 0.07em;
+            line-height: 1.3;
             color: var(--sw-muted);
             font-weight: 700;
+            min-width: 0;
         }
         .kpi-help {
             position: relative;
@@ -1040,11 +1139,12 @@ def inject_custom_css() -> None:
         .kpi-value {
             font-family: var(--sw-mono);
             font-variant-numeric: tabular-nums;
-            font-size: 1.55rem;
+            font-size: 1.42rem;
             font-weight: 800;
             color: var(--sw-ink);
-            line-height: 1.15;
+            line-height: 1.18;
             letter-spacing: -0.02em;
+            overflow-wrap: anywhere;
         }
         .kpi-sub {
             font-family: var(--sw-mono);
@@ -1062,11 +1162,11 @@ def inject_custom_css() -> None:
             display: flex;
             align-items: center;
             gap: 8px;
-            font-size: 1.04rem;
+            font-size: 1.06rem;
             font-weight: 800;
-            letter-spacing: -0.01em;
+            letter-spacing: -0.015em;
             color: var(--sw-ink);
-            margin: 0.4rem 0 0.25rem 0;
+            margin: 0.75rem 0 0.28rem 0;
         }
         .section-title::before {
             content: "";
@@ -1079,8 +1179,8 @@ def inject_custom_css() -> None:
         .section-caption {
             font-size: 0.87rem;
             color: var(--sw-muted);
-            margin-bottom: 0.9rem;
-            line-height: 1.45;
+            margin-bottom: 1.0rem;
+            line-height: 1.5;
         }
 
         /* Etykiety (rekomendacje, statusy) */
@@ -1454,21 +1554,23 @@ def inject_custom_css() -> None:
         .glossary-item strong { color: var(--sw-ink); }
         .glossary-item:last-child { border-bottom: none; }
 
-        /* Zakładki */
+        /* Zakładki — równe, czytelne rozmieszczenie wszystkich 10 zakładek w jednym wierszu */
         .stTabs [data-baseweb="tab-list"] {
-            gap: 0;
+            gap: 2px;
             background: transparent;
             padding: 0;
             border-radius: 0;
             border-bottom: 2px solid var(--sw-ink);
-            margin-bottom: 1.2rem;
+            margin-bottom: 1.35rem;
         }
         .stTabs [data-baseweb="tab"] {
             border-radius: 0;
-            padding: 10px 16px;
+            padding: 8px 11px !important;
+            font-size: 0.855rem;
             font-weight: 650;
             color: var(--sw-muted);
             background: transparent;
+            white-space: nowrap;
         }
         .stTabs [data-baseweb="tab"]:hover { color: var(--sw-ink); background: var(--sw-surface-alt); }
         .stTabs [aria-selected="true"] {
@@ -1482,22 +1584,66 @@ def inject_custom_css() -> None:
         }
         .stTabs [data-baseweb="tab-highlight"] { background: var(--sw-gold) !important; height: 3px; }
         .stTabs [data-baseweb="tab-border"] { display: none; }
+        /* Wyróżniona, odsunięta na prawą krawędź zakładka edukacyjna „Jak działa AI?” (10. zakładka główna) */
+        .stTabs [data-baseweb="tab-list"] > button[data-baseweb="tab"]:nth-of-type(10) {
+            margin-left: auto;
+            background: rgba(212, 136, 6, 0.11);
+            border: 1px solid var(--sw-gold);
+            border-bottom: none;
+            border-left: 4px solid var(--sw-gold);
+            color: var(--sw-ink);
+            font-weight: 800;
+        }
+        .stTabs [data-baseweb="tab-list"] > button[data-baseweb="tab"]:nth-of-type(10):hover {
+            background: rgba(212, 136, 6, 0.22);
+        }
+        .stTabs [data-baseweb="tab-list"] > button[data-baseweb="tab"]:nth-of-type(10)[aria-selected="true"] {
+            background: var(--sw-accent) !important;
+            border-color: var(--sw-ink);
+            border-left: 4px solid var(--sw-gold);
+            color: var(--sw-accent-fg) !important;
+        }
 
-        /* Expandery, kontenery, dialogi */
+        /* Expandery, kontenery, dialogi — wyraźne, ale stonowane panele rozwijane (lewa listwa + ciepły pasek nagłówka) */
         div[data-testid="stExpander"] {
-            border: 1px solid var(--sw-ink);
+            border: 1px solid #C6C6BE;
+            border-left: 4px solid #3F3F46;
             border-radius: 0;
             background: var(--sw-surface);
             margin-bottom: 0.65rem;
+            box-shadow: 0 1px 2px rgba(10, 10, 10, 0.04);
+            transition: border-color 0.14s ease, box-shadow 0.14s ease;
+        }
+        div[data-testid="stExpander"]:hover {
+            border-color: var(--sw-ink);
+            border-left-color: var(--sw-gold);
+            box-shadow: 2px 2px 0 rgba(17, 17, 17, 0.16);
+        }
+        div[data-testid="stExpander"]:has(details[open]) {
+            border-color: var(--sw-ink);
+            border-left-color: var(--sw-gold);
+            box-shadow: 2px 2px 0 rgba(17, 17, 17, 0.10);
         }
         div[data-testid="stExpander"] details { border: none !important; border-radius: 0 !important; }
         div[data-testid="stExpander"] summary {
             color: var(--sw-ink) !important;
-            font-weight: 600;
-            padding: 0.72rem 1rem !important;
+            background: #F4F4EE;
+            font-weight: 650;
+            padding: 0.7rem 1rem !important;
             line-height: 1.5;
+            transition: background 0.14s ease;
         }
-        div[data-testid="stExpander"] summary:hover { background: var(--sw-surface-alt); }
+        div[data-testid="stExpander"] summary:hover {
+            background: #ECECE3;
+        }
+        div[data-testid="stExpander"] details[open] > summary {
+            background: #EFEFE6;
+            border-bottom: 1px solid #DCDCD4;
+        }
+        div[data-testid="stExpander"] summary svg {
+            color: var(--sw-ink);
+            opacity: 0.85;
+        }
         /* Ostre szwajcarskie rogi dla natywnych badge'y Markdown w expanderach */
         span.stMarkdownBadge,
         [data-testid="stMarkdownContainer"] span[style*="border-radius"] {
@@ -1505,7 +1651,7 @@ def inject_custom_css() -> None:
             font-weight: 750 !important;
             letter-spacing: 0.03em;
         }
-        div[data-testid="stDataFrame"] { border: 1px solid var(--sw-ink); }
+        div[data-testid="stDataFrame"] { border: 1px solid #C8C8C0; }
         div[data-testid="stPlotlyChart"],
         div[data-testid="stPlotlyChart"] > div {
             overflow: hidden !important;
@@ -1718,8 +1864,76 @@ def inject_custom_css() -> None:
             fill: #FFFFFF !important;
             stroke: #FFFFFF !important;
         }
+        /* Listy wyboru (st.radio) w całej aplikacji — obsługa React Aria (stRadioOption) i BaseWeb */
+        div[data-testid="stRadio"] div[role="radiogroup"],
+        div[role="radiogroup"] {
+            gap: 8px !important;
+            row-gap: 7px !important;
+            flex-wrap: wrap !important;
+        }
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"],
+        div[role="radiogroup"] label[data-baseweb="radio"] {
+            background: var(--sw-surface) !important;
+            border: 1px solid #AEAEA4 !important;
+            border-radius: 0 !important;
+            padding: 6px 12px !important;
+            margin: 0 !important;
+            align-items: center !important;
+            cursor: pointer !important;
+            transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+        }
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"]:hover,
+        div[role="radiogroup"] label[data-baseweb="radio"]:hover {
+            border-color: var(--sw-ink) !important;
+            background: #F4F4EE !important;
+        }
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"] p,
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"] [data-testid="stMarkdownContainer"],
+        div[role="radiogroup"] label[data-baseweb="radio"] p {
+            color: var(--sw-body) !important;
+            font-weight: 650 !important;
+            font-size: 0.85rem !important;
+            line-height: 1.32 !important;
+        }
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"] > div:first-child,
         div[role="radiogroup"] label[data-baseweb="radio"] > div:first-child {
+            border: 1.5px solid #3F3F46 !important;
+            background: #FFFFFF !important;
+        }
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"][data-selected="true"],
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"]:has(input:checked),
+        div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) {
+            background: var(--sw-accent) !important;
             border: 1px solid var(--sw-ink) !important;
+            border-left: 4px solid var(--sw-gold) !important;
+            box-shadow: 2px 2px 0 rgba(212, 136, 6, 0.50) !important;
+        }
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"][data-selected="true"] p,
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"][data-selected="true"] span,
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"][data-selected="true"] [data-testid="stMarkdownContainer"],
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"]:has(input:checked) p,
+        div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) p {
+            color: #FFFFFF !important;
+            font-weight: 750 !important;
+        }
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"][data-selected="true"] > div:first-child,
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"]:has(input:checked) > div:first-child,
+        div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) > div:first-child {
+            border-color: var(--sw-gold) !important;
+            background: var(--sw-gold) !important;
+        }
+        div[data-testid="stRadio"] label[data-testid="stRadioOption"][data-selected="true"] > div:first-child > div,
+        div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) > div:first-child > div {
+            background: #111111 !important;
+        }
+        section[data-testid="stSidebar"] div[data-testid="stRadio"] div[role="radiogroup"],
+        section[data-testid="stSidebar"] div[role="radiogroup"] {
+            gap: 5px !important;
+        }
+        section[data-testid="stSidebar"] div[data-testid="stRadio"] label[data-testid="stRadioOption"],
+        section[data-testid="stSidebar"] div[role="radiogroup"] label[data-baseweb="radio"] {
+            width: 100% !important;
+            padding: 6px 10px !important;
         }
         div[data-testid="stSlider"] div[role="slider"] {
             background: var(--sw-gold) !important;
@@ -1978,14 +2192,14 @@ def style_signals_dataframe(
         return df
 
     def _signal_style(val: object) -> str:
-        s = str(val or "").upper()
-        if any(k in s for k in ("SILNE KUP", "KUP", "WEJŚCIE", "NA PLUS", "AI WYGRYWA", "POSITIVE", "ZATWIERDZONA", "OPPORTUNITY", "AKTYWNE")):
+        s = str(val or "").upper().strip()
+        if s == "OK" or any(k in s for k in ("SILNE KUP", "KUP", "WEJŚCIE", "NA PLUS", "AI WYGRYWA", "POSITIVE", "ZATWIERDZONA", "OPPORTUNITY", "AKTYWNE", "WYBICIE", "SILNA OKAZJA", "SPEŁNIONE")):
             return "background-color: rgba(10, 122, 62, 0.13); color: #075C2E; font-weight: 800;"
-        if any(k in s for k in ("SPRZEDAJ", "BLOKADA", "NA MINUS", "NEGATIVE", "ODRZUCONA", "CRITICAL")):
+        if any(k in s for k in ("SPRZEDAJ", "BLOKADA", "NA MINUS", "NEGATIVE", "ODRZUCONA", "CRITICAL", "OUTLIER", "NARUSZONE")):
             return "background-color: rgba(196, 18, 48, 0.11); color: #9E0B24; font-weight: 800;"
-        if any(k in s for k in ("WSTRZYMAJ", "OCHRONA", "B&H WYGRYWA", "ODŁOŻONA", "WARNING")):
+        if any(k in s for k in ("WSTRZYMAJ", "OCHRONA", "B&H WYGRYWA", "ODŁOŻONA", "WARNING", "WYPRZEDANIE", "SPADAJĄCY NÓŻ", "PRZEGRZANE", "OSTROŻNIE")):
             return "background-color: rgba(212, 136, 6, 0.16); color: #7A4B00; font-weight: 800;"
-        if any(k in s for k in ("TRZYMAJ", "NEUTRAL", "OCZEKUJE", "WYŁĄCZONE", "NIEAKTYWNE")):
+        if any(k in s for k in ("TRZYMAJ", "NEUTRAL", "OCZEKUJE", "WYŁĄCZONE", "NIEAKTYWNE", "OBSERWUJ", "BRAK WYRAŹNEJ")):
             return "background-color: #EFEFEA; color: #18181B; font-weight: 700;"
         return ""
 
@@ -2243,11 +2457,13 @@ def _split_rationale_into_sections(text: str) -> list[tuple[str, str, str]]:
         low_lbl = lbl.lower()
         if "blokad" in low_lbl:
             mark = "shield"
-        elif any(w in low_lbl for w in ("potwierdzen", "powód", "ocena", "konsensus", "ochron", "bufor", "wniosek", "rekomend")):
+        elif any(w in low_lbl for w in ("plan", "potwierdzen", "powód", "ocena", "konsensus", "ochron", "bufor", "wniosek", "rekomend")):
             mark = "target"
+        elif "zmieni" in low_lbl or "warunek" in low_lbl:
+            mark = "alert"
         elif "technik" in low_lbl or "obraz" in low_lbl or "ryzyk" in low_lbl:
             mark = "chart"
-        elif "makro" in low_lbl or "geopolit" in low_lbl or "kontekst" in low_lbl:
+        elif "sentyment" in low_lbl or "makro" in low_lbl or "geopolit" in low_lbl or "kontekst" in low_lbl:
             mark = "globe"
         elif "bodziec" in low_lbl or "wiadomoś" in low_lbl:
             mark = "news"

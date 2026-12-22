@@ -16,6 +16,7 @@ from agents.brain import AnalysisCycleResult
 from agents.scraper import CoinGeckoMarketProvider, search_market_assets
 from config import MARKET_WATCHLIST, SAFE_HAVEN_ASSETS
 from database.db_manager import DatabaseManager
+from ui.ai_summary_box import render_ai_summary_panel
 from ui.crypto_icons import get_crypto_icon_data_uri, render_crypto_icon_img
 from ui.styles import (
     RULE_LABELS_PL,
@@ -170,6 +171,39 @@ def render_watchlist_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None)
     if rows:
         full_df = pd.DataFrame(rows)
 
+        # Uniwersalne Streszczenie AI dla śledzonych aktywów
+        active_recs_wl = [rec_map[cid] for cid in active_wl if cid in rec_map]
+        if active_recs_wl:
+            wl_buys = [r.symbol for r in active_recs_wl if r.action in {"KUP", "SILNE KUP"}]
+            wl_blocks = [r.symbol for r in active_recs_wl if r.protective_override or r.action == "SPRZEDAJ"]
+            avg_t = sum(r.technical_score for r in active_recs_wl) / len(active_recs_wl)
+            avg_s = sum(r.sentiment_score for r in active_recs_wl) / len(active_recs_wl)
+            wl_ai_ctx = {
+                "active_count": len(active_wl),
+                "avg_technical_score": round(avg_t, 2),
+                "avg_sentiment_score": round(avg_s, 2),
+                "buy_signals": wl_buys,
+                "sell_or_blocked": wl_blocks,
+                "assets": [
+                    {"symbol": r.symbol, "action": r.action, "tech": r.technical_score, "nlp": r.sentiment_score, "confidence": r.confidence}
+                    for r in active_recs_wl[:8]
+                ],
+            }
+            wl_fallback = [
+                f"**Obraz listy śledzonych:** aktywnie monitorowanych jest **{len(active_wl)}** kryptowalut (średnia technika **{avg_t:+.2f}**, średni sentyment NLP **{avg_s:+.2f}**).",
+                f"**Sygnały popytowe:** {', '.join(wl_buys) if wl_buys else 'brak wyraźnych sygnałów KUP na ten moment'}.",
+                f"**Sygnały ostrzegawcze:** {', '.join(wl_blocks) if wl_blocks else 'brak aktywnych blokad lub sygnałów sprzedaży'}.",
+            ]
+            render_ai_summary_panel(
+                module_key="watchlist_signals",
+                module_title="Śledzone aktywa",
+                focus_hint="Streść ogólny nastrój wśród śledzonych aktywów, wskaż najsilniejsze i najsłabsze kryptowaluty z listy oraz na co warto zwrócić uwagę.",
+                context_data=wl_ai_ctx,
+                fallback_bullets=wl_fallback,
+                teaser="Zestawienie najważniejszych sygnałów z Twojej listy śledzonych aktywów.",
+            )
+            st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+
         # Czytelna tabela analityczna z ikonami, pogrubieniem kluczowych kolumn i kolorowaniem sygnałów/wskaźników
         display_cols = ["Ikona", "Aktywo", "Status", "Typ", "Cena", "24h", "Sygnał AI", "Pewność", "Technika", "NLP"]
         display_df = full_df[display_cols].copy()
@@ -192,7 +226,7 @@ def render_watchlist_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None)
         )
 
         # Oddzielny, przejrzysty panel zarządzania zaznaczeniem (checkboxy)
-        with st.expander("Zarządzaj śledzonymi aktywami (zaznacz / odznacz lub usuń własne)", expanded=False, icon=":material/tune:"):
+        with st.expander("Zarządzaj listą śledzonych aktywów", expanded=False, icon=":material/tune:"):
             edit_df = full_df[["id", "Śledzone", "Aktywo", "Typ", "Cena", "Sygnał AI"]].copy()
             edited = st.data_editor(
                 edit_df,

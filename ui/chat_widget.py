@@ -13,6 +13,7 @@ import streamlit as st
 from agents.brain import AnalysisCycleResult
 from database.db_manager import DatabaseManager
 from modules.cognitive import PortfolioQAAssistant
+from modules.sell_simulator import evaluate_position_sl_tp, normalize_position_risk_rules
 from ui.styles import render_html_safe, svg_icon
 
 
@@ -53,13 +54,21 @@ def build_global_qa_context(db: DatabaseManager, cycle: AnalysisCycleResult | No
             "total_unrealized_pnl_pct": risk.total_unrealized_pnl_pct,
             "disposition_effect_warning": risk.disposition_effect_warning,
         }
+        pos_rules = normalize_position_risk_rules(db.get_setting("position_risk_rules", None))
+        sl_tp_map = evaluate_position_sl_tp(cycle.holdings, rules=pos_rules)
+        ctx["position_risk_rules"] = pos_rules
         ctx["holdings"] = [
             {
                 "symbol": h.symbol,
+                "balance": h.balance,
+                "price_usd": h.price_usd,
                 "value_usd": h.value_usd,
                 "weight_pct": h.weight_pct,
                 "change_24h_pct": h.change_24h_pct,
+                "avg_buy_price": h.avg_buy_price,
+                "unrealized_pnl_usd": h.unrealized_pnl_usd,
                 "unrealized_pnl_pct": h.unrealized_pnl_pct,
+                "sl_tp_status": sl_tp_map[h.coingecko_id]["status"] if h.coingecko_id in sl_tp_map else None,
             }
             for h in cycle.holdings
         ]

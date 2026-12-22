@@ -46,6 +46,8 @@ from config import (
     X_BEARER_TOKEN,
     X_INSIDER_ACCOUNTS,
     X_TRENDING_QUERIES,
+    get_reddit_credentials,
+    get_x_bearer_token,
 )
 from core.interfaces import GPRProvider, MarketDataProvider, NewsSourceProvider
 from core.models import BehavioralMacroSnapshot, MarketSnapshot, NewsItem, utc_now_iso
@@ -629,33 +631,97 @@ class RSSNewsProvider(NewsSourceProvider):
 
 
 class RedditSocialProvider(NewsSourceProvider):
-    """Darmowy nasłuch społeczności Reddit (r/CryptoCurrency, r/Bitcoin, r/ethereum) przez publiczne JSON."""
+    """
+    Nasłuch społeczności Reddit (r/CryptoCurrency, r/Bitcoin, r/ethereum).
+    Obsługuje oficjalne uwierzytelnianie Reddit OAuth2 (client_credentials z .env:
+    REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET) na oauth.reddit.com.
+    Gdy klucze OAuth2 nie są skonfigurowane, próbuje publicznego JSON i w razie
+    blokady anonimowej (HTTP 403/429) kończy bez ponawiania.
+    """
 
-    def __init__(self, subreddits: list[str] | None = None, timeout: int = 6, offline_mode: bool = False):
+    _USER_AGENT = "python:ai-portfolio-thesis-agent:v1.1 (by /u/thesis_research_bot)"
+
+    def __init__(
+        self,
+        subreddits: list[str] | None = None,
+        timeout: int = 6,
+        offline_mode: bool = False,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+    ):
         self.subreddits = subreddits or REDDIT_SUBREDDITS
         self.timeout = timeout
         self.offline_mode = offline_mode
+        self._explicit_client_id = client_id
+        self._explicit_client_secret = client_secret
+        self.last_status: str = ""
 
     @property
     def name(self) -> str:
         return "Reddit Crypto Communities"
 
+    def _get_oauth_token(self, client_id: str, client_secret: str) -> str:
+        """Pobiera oficjalny token dostępowy OAuth2 (application-only client_credentials)."""
+        resp = requests.post(
+            "https://www.reddit.com/api/v1/access_token",
+            auth=(client_id, client_secret),
+            data={"grant_type": "client_credentials"},
+            headers={"User-Agent": self._USER_AGENT},
+            timeout=self.timeout,
+        )
+        if resp.status_code != 200:
+            self.last_status = f"Błąd uwierzytelniania Reddit OAuth2 (HTTP {resp.status_code})"
+            return ""
+        token = str(resp.json().get("access_token", "")).strip()
+        if not token:
+            self.last_status = "Reddit OAuth2 nie zwrócił tokenu dostępowego"
+        return token
+
     def fetch_items(self, limit: int = 18) -> list[NewsItem]:
         if self.offline_mode:
+            self.last_status = "Tryb offline"
             return []
 
+        if self._explicit_client_id is not None or self._explicit_client_secret is not None:
+            cid = (self._explicit_client_id or "").strip()
+            csec = (self._explicit_client_secret or "").strip()
+        else:
+            cid, csec = get_reddit_credentials()
+
+        use_oauth = False
+        headers = {"User-Agent": self._USER_AGENT}
+        if cid and csec:
+            try:
+                token = self._get_oauth_token(cid, csec)
+                if token:
+                    headers["Authorization"] = f"Bearer {token}"
+                    use_oauth = True
+            except Exception as exc:
+                self.last_status = f"Błąd połączenia z Reddit OAuth2: {exc}"
+                return []
+
+        base_url = "https://oauth.reddit.com" if use_oauth else "https://www.reddit.com"
         items: list[NewsItem] = []
         per_sub = max(4, math.ceil(limit / max(1, len(self.subreddits))))
-        headers = {"User-Agent": "python:ai-portfolio-thesis-agent:v1.0 (research)"}
 
         for sub in self.subreddits:
             try:
+                endpoint = f"{base_url}/r/{sub}/hot" if use_oauth else f"{base_url}/r/{sub}/hot.json"
                 resp = requests.get(
-                    f"https://www.reddit.com/r/{sub}/hot.json",
-                    params={"limit": per_sub + 3},
+                    endpoint,
+                    params={"limit": per_sub + 3, "raw_json": 1},
                     headers=headers,
                     timeout=self.timeout,
                 )
+                if resp.status_code in (401, 403, 429):
+                    if not use_oauth:
+                        self.last_status = (
+                            f"Reddit blokuje anonimowe zapytania JSON (HTTP {resp.status_code}) — "
+                            "dodaj darmowe REDDIT_CLIENT_ID i REDDIT_CLIENT_SECRET w pliku .env"
+                        )
+                    else:
+                        self.last_status = f"Reddit OAuth2 odrzucił zapytanie (HTTP {resp.status_code})"
+                    break
                 if resp.status_code != 200:
                     continue
                 children = resp.json().get("data", {}).get("children", [])
@@ -694,6 +760,8 @@ class RedditSocialProvider(NewsSourceProvider):
             except Exception:
                 continue
 
+        if items:
+            self.last_status = "Reddit OAuth2 aktywny" if use_oauth else "Reddit public JSON aktywny"
         return items[:limit]
 
 
@@ -864,14 +932,15 @@ class XSocialProvider(NewsSourceProvider):
         return "Platforma X (Insiderzy & Trendy)"
 
     def fetch_items(self, limit: int = 12, allow_demo_fallback: bool = True) -> list[NewsItem]:
-        if self.bearer_token and not self.offline_mode:
-            live = self._fetch_from_x_api(limit=limit)
+        token = (self.bearer_token or get_x_bearer_token()).strip()
+        if token and not self.offline_mode:
+            live = self._fetch_from_x_api(limit=limit, token=token)
             if live:
                 return live
         return self._curated_demo_x_posts() if allow_demo_fallback else []
 
-    def _fetch_from_x_api(self, limit: int) -> list[NewsItem]:
-        headers = {"Authorization": f"Bearer {self.bearer_token}"}
+    def _fetch_from_x_api(self, limit: int, token: str | None = None) -> list[NewsItem]:
+        headers = {"Authorization": f"Bearer {token or self.bearer_token}"}
         items: list[NewsItem] = []
         authors_clause = " OR ".join(f"from:{u}" for u in X_INSIDER_ACCOUNTS[:5])
         queries = [f"({authors_clause}) -is:retweet"] + X_TRENDING_QUERIES[:1]
@@ -1017,6 +1086,105 @@ def _parse_rss_date(entry: Any) -> str:
             except Exception:
                 pass
     return utc_now_iso()
+
+
+def fetch_sp500_history(
+    db: DatabaseManager | None = None,
+    days: int = 365,
+    offline_mode: bool = False,
+    timeout: int = 8,
+) -> pd.DataFrame:
+    """
+    Pobiera dzienne notowania historyczne indeksu S&P 500 (^GSPC / ^SPX) jako klasyczny benchmark TradFi
+    do backtestingu i porównania strategii (buforowane lokalnie w SQLite pod kluczem 'sp500').
+    Źródła: Yahoo Finance Chart API (bez klucza) -> fallback Stooq CSV -> lokalny cache SQLite.
+    """
+    limit_rows = max(int(days) + 30, 400)
+    cached = db.get_price_history("sp500", limit_days=limit_rows) if db is not None else pd.DataFrame()
+    if cached is not None and not cached.empty and len(cached) >= 30:
+        try:
+            last_ts = pd.to_datetime(cached["timestamp"].iloc[-1], utc=True)
+            age_days = (datetime.now(timezone.utc) - last_ts.to_pydatetime()).total_seconds() / 86400.0
+            if offline_mode or age_days <= 3.5:
+                return cached
+        except Exception:
+            if offline_mode:
+                return cached
+
+    if offline_mode:
+        return cached if cached is not None else pd.DataFrame()
+
+    df_live = pd.DataFrame()
+
+    # 1. Yahoo Finance v8 public chart endpoint (^GSPC, 2 lata świec dziennych)
+    try:
+        resp = requests.get(
+            "https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC",
+            params={"range": "2y", "interval": "1d"},
+            headers={"User-Agent": "Mozilla/5.0 (compatible; AI-Portfolio-Thesis-Agent/1.0)"},
+            timeout=timeout,
+        )
+        if resp.status_code == 200:
+            res_list = resp.json().get("chart", {}).get("result") or []
+            if res_list:
+                r0 = res_list[0]
+                ts_arr = r0.get("timestamp") or []
+                q0 = (r0.get("indicators", {}).get("quote") or [{}])[0]
+                closes = q0.get("close") or []
+                opens = q0.get("open") or closes
+                highs = q0.get("high") or closes
+                lows = q0.get("low") or closes
+                vols = q0.get("volume") or [0.0] * len(ts_arr)
+                rows = []
+                for idx, ts_val in enumerate(ts_arr):
+                    c_val = closes[idx] if idx < len(closes) else None
+                    if c_val is None or float(c_val) <= 0:
+                        continue
+                    c_f = float(c_val)
+                    o_f = float(opens[idx]) if (idx < len(opens) and opens[idx] is not None) else c_f
+                    h_f = float(highs[idx]) if (idx < len(highs) and highs[idx] is not None) else max(o_f, c_f)
+                    l_f = float(lows[idx]) if (idx < len(lows) and lows[idx] is not None) else min(o_f, c_f)
+                    v_f = float(vols[idx]) if (idx < len(vols) and vols[idx] is not None) else 0.0
+                    dt_iso = datetime.fromtimestamp(int(ts_val), tz=timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+                    rows.append({"timestamp": dt_iso, "open": o_f, "high": h_f, "low": l_f, "price": c_f, "volume": v_f})
+                if len(rows) >= 20:
+                    df_live = pd.DataFrame(rows).drop_duplicates(subset=["timestamp"]).sort_values("timestamp").tail(limit_rows).reset_index(drop=True)
+    except Exception:
+        df_live = pd.DataFrame()
+
+    # 2. Fallback: Stooq darmowe CSV (^spx)
+    if df_live.empty:
+        try:
+            resp = requests.get(
+                "https://stooq.com/q/d/l/?s=^spx&i=d",
+                headers={"User-Agent": "AI-Portfolio-Agent/1.0"},
+                timeout=timeout,
+            )
+            if resp.status_code == 200 and "Date,Open,High,Low,Close" in resp.text[:80]:
+                raw_csv = pd.read_csv(io.StringIO(resp.text))
+                if not raw_csv.empty and "Date" in raw_csv.columns and "Close" in raw_csv.columns:
+                    raw_csv["timestamp"] = pd.to_datetime(raw_csv["Date"], utc=True, errors="coerce")
+                    raw_csv["price"] = pd.to_numeric(raw_csv["Close"], errors="coerce")
+                    raw_csv["open"] = pd.to_numeric(raw_csv.get("Open", raw_csv["Close"]), errors="coerce").fillna(raw_csv["price"])
+                    raw_csv["high"] = pd.to_numeric(raw_csv.get("High", raw_csv["Close"]), errors="coerce").fillna(raw_csv["price"])
+                    raw_csv["low"] = pd.to_numeric(raw_csv.get("Low", raw_csv["Close"]), errors="coerce").fillna(raw_csv["price"])
+                    raw_csv["volume"] = pd.to_numeric(raw_csv.get("Volume", 0.0), errors="coerce").fillna(0.0)
+                    clean = raw_csv[["timestamp", "open", "high", "low", "price", "volume"]].dropna(subset=["timestamp", "price"])
+                    clean = clean[clean["price"] > 0].drop_duplicates(subset=["timestamp"]).sort_values("timestamp").tail(limit_rows).reset_index(drop=True)
+                    if len(clean) >= 20:
+                        df_live = clean
+        except Exception:
+            df_live = pd.DataFrame()
+
+    if not df_live.empty:
+        if db is not None:
+            try:
+                db.save_price_history("sp500", df_live, source="sp500_live")
+            except Exception:
+                pass
+        return df_live
+
+    return cached if cached is not None else pd.DataFrame()
 
 
 def search_market_assets(query: str, local_catalog: dict[str, dict[str, Any]] | None = None, limit: int = 8) -> list[dict[str, Any]]:

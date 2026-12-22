@@ -14,10 +14,11 @@ import streamlit as st
 
 from agents.brain import AnalysisCycleResult
 from agents.scraper import GeopoliticalRiskProvider
-from config import get_x_bearer_token
+from config import get_reddit_credentials, get_x_bearer_token
 from core.models import NewsItem
 from database.db_manager import DatabaseManager
 from modules.cognitive import PortfolioQAAssistant
+from ui.ai_summary_box import render_ai_summary_panel
 from ui.crypto_icons import render_crypto_icon_img
 from ui.styles import (
     FEAR_GREED_LABELS_PL,
@@ -245,9 +246,9 @@ def _render_feed_cards(items: list[NewsItem], is_social_feed: bool = False) -> N
 
 def render_market_radar_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None) -> None:
     sub_portals, sub_social, sub_macro = st.tabs([
-        ":material/newspaper: Wiadomości z portali",
-        ":material/forum: Social (Bluesky / Mastodon / X)",
-        ":material/monitoring: Makro (GPR & Fear/Greed)",
+        ":material/newspaper: Portale informacyjne",
+        ":material/forum: Media społecznościowe",
+        ":material/monitoring: Wskaźniki makro",
     ])
 
     all_items = db.get_news_items(limit=180)
@@ -310,9 +311,13 @@ def render_market_radar_tab(db: DatabaseManager, cycle: AnalysisCycleResult | No
         live_reddit = sum(1 for n in social_items if _social_platform_of(n) == "Reddit")
         live_x = sum(1 for n in social_items if _social_platform_of(n) == "Platforma X" and "(Demo)" not in n.source)
         has_x_token = bool(get_x_bearer_token())
+        reddit_cid, reddit_csec = get_reddit_credentials()
+        has_reddit_oauth = bool(reddit_cid and reddit_csec)
+        reddit_status = "OAuth2 aktywny" if has_reddit_oauth else "wymaga darmowego OAuth2 w .env"
+        x_status = "API aktywne" if has_x_token else "wymaga płatnego X_BEARER_TOKEN w .env"
         st.caption(
             f"Nasłuch na żywo: **Bluesky ({live_bsky})** • **Mastodon ({live_masto})** • "
-            f"**Reddit ({live_reddit})** • **X API ({live_x}{' — aktywny' if has_x_token else ' — opcjonalny X_BEARER_TOKEN'})**."
+            f"**Reddit ({live_reddit} — {reddit_status})** • **X ({live_x} — {x_status})**."
         )
 
         s1, s2, s3 = st.columns([1.2, 1.2, 0.9])
@@ -344,7 +349,34 @@ def render_market_radar_tab(db: DatabaseManager, cycle: AnalysisCycleResult | No
             shown_social = [n for n in shown_social if n.sentiment_label == x_sent]
 
         if not shown_social:
-            st.info("Brak wpisów społecznościowych spełniających wybrane filtry.")
+            if plat_filter == "Reddit" and not has_reddit_oauth:
+                st.info(
+                    "**Reddit nie zwrócił wpisów (to nie błąd aplikacji).** Reddit zablokował anonimowe pobieranie "
+                    "publicznych plików JSON (`HTTP 403`). Aby włączyć bezpłatny nasłuch `r/CryptoCurrency`, "
+                    "`r/Bitcoin` i `r/ethereum`, utwórz darmową aplikację typu `script` na "
+                    "`reddit.com/prefs/apps` i dopisz `REDDIT_CLIENT_ID` oraz `REDDIT_CLIENT_SECRET` w pliku "
+                    "`Agent/.env`, a następnie kliknij **Odśwież analizę**. "
+                    "Bez żadnych kluczy działają na żywo **Bluesky** i **Mastodon**."
+                )
+            elif plat_filter == "Reddit" and has_reddit_oauth:
+                st.info(
+                    "Klucze **Reddit OAuth2** są skonfigurowane — kliknij **Odśwież analizę**, aby pobrać "
+                    "bieżące dyskusje z Reddita (lub rozszerz filtr „Wydźwięk NLP”)."
+                )
+            elif plat_filter == "Platforma X" and not has_x_token:
+                st.info(
+                    "**Platforma X (Twitter) nie zwróciła wpisów (to nie błąd aplikacji).** X zamknął darmowy "
+                    "odczyt postów — wymaga płatnego klucza `X_BEARER_TOKEN` (X API v2) w pliku `Agent/.env`. "
+                    "Statyczne posty demonstracyjne X są celowo wyłączone, gdy działają prawdziwe źródła "
+                    "**Bluesky** i **Mastodon**, aby nie mieszać danych testowych z rzeczywistym sentymentem."
+                )
+            elif plat_filter == "Platforma X" and has_x_token:
+                st.info(
+                    "Klucz `X_BEARER_TOKEN` jest ustawiony, ale brak pasujących wpisów w pamięci — kliknij "
+                    "**Odśwież analizę** lub zmień filtr „Wydźwięk NLP”."
+                )
+            else:
+                st.info("Brak wpisów społecznościowych spełniających wybrane filtry.")
         else:
             _render_news_brief(shown_social, feed_key="social", feed_label="Media społecznościowe")
             _render_feed_cards(shown_social[:x_limit], is_social_feed=True)
@@ -402,12 +434,37 @@ def render_market_radar_tab(db: DatabaseManager, cycle: AnalysisCycleResult | No
                 )
             st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
 
-        with st.expander("Oficjalny Indeks GPR Caldary & Iacoviello (aktualizacja / własny plik .xls/.csv)", expanded=False, icon=":material/download:"):
+            # Uniwersalne Streszczenie AI dla Wskaźników Makro
+            macro_ai_ctx = {
+                "gpr_value": m.gpr_value,
+                "gpr_ma_30": m.gpr_ma_30,
+                "gpr_spike_ratio": m.gpr_spike_ratio,
+                "gpr_is_elevated": m.gpr_is_elevated,
+                "fear_greed_value": m.fear_greed_value,
+                "fear_greed_label": fg_pl,
+                "gpr_source": active_gpr_src or "Caldara & Iacoviello / proxy",
+            }
+            macro_fallback = [
+                f"**Ryzyko geopolityczne GPR:** wynosi **{m.gpr_value:.1f} pkt** ({m.gpr_spike_ratio:.2f}× średniej 30D = {m.gpr_ma_30:.1f} pkt) — stan: **{'podwyższone napięcie' if m.gpr_is_elevated else 'w normie'}**.",
+                f"**Emocje inwestorów:** indeks Crypto Fear & Greed na poziomie **{m.fear_greed_value:.0f}/100** wskazuje strefę **{fg_pl}**.",
+                f"**Wpływ na decyzje AI:** {'podwyższony GPR aktywnie wzmacnia wagę negatywnych wiadomości i ułatwia włączenie Blokady Ochronnej.' if m.gpr_is_elevated else 'spokojne tło GPR pozwala Matrycy Decyzyjnej oceniać rynek według standardowych wag bez blokady geopolitycznej.'}",
+            ]
+            render_ai_summary_panel(
+                module_key="macro_gpr_fg",
+                module_title="Wskaźniki makro",
+                focus_hint="Wyjaśnij w prostych słowach, co oznaczają dzisiejsze poziomy GPR i Fear & Greed dla inwestora na rynku kryptowalut i dla Blokady Ochronnej.",
+                context_data=macro_ai_ctx,
+                fallback_bullets=macro_fallback,
+                teaser="Zwięzła interpretacja dzisiejszego klimatu makro, GPR i emocji rynku.",
+            )
+            st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
+
+        with st.expander("Aktualizacja oficjalnego indeksu GPR", expanded=False, icon=":material/download:"):
             g_col1, g_col2 = st.columns([1.2, 1.8], gap="medium")
             with g_col1:
                 st.markdown("**1. Automatyczne pobranie**")
-                st.caption("Pobiera najnowszy dzienny plik `data_gpr_daily_recent.xls` ze strony M. Iacoviello i zapisuje w SQLite.")
-                if st.button("Pobierz oficjalny GPR (.xls)", type="primary", width="stretch", key="dl_official_gpr"):
+                st.caption("Pobiera najnowszy dzienny plik z indeksem Caldary i Iacoviello i zapisuje lokalnie.")
+                if st.button("Pobierz oficjalny GPR", type="primary", width="stretch", key="dl_official_gpr"):
                     with st.spinner("Pobieranie oficjalnego indeksu GPR..."):
                         ok, msg, _ = GeopoliticalRiskProvider().download_official_gpr(db=db)
                     if ok:
@@ -416,7 +473,7 @@ def render_market_radar_tab(db: DatabaseManager, cycle: AnalysisCycleResult | No
                     else:
                         st.warning(msg)
             with g_col2:
-                st.markdown("**2. Wgranie pliku lokalnego (.xls / .xlsx / .csv)**")
+                st.markdown("**2. Wgranie pliku lokalnego**")
                 uploaded_gpr = st.file_uploader(
                     "Wgraj plik GPR",
                     type=["xls", "xlsx", "csv"],

@@ -5,16 +5,114 @@ ENV_PATH = os.path.join(os.path.dirname(__file__), ".env")
 load_dotenv(ENV_PATH)
 
 
+def _read_streamlit_secret(key: str) -> str:
+    """
+    Bezpiecznie odczytuje sekret z `st.secrets` (np. Streamlit Community Cloud Secrets),
+    zarówno z poziomu głównego (`KEY`), jak i opcjonalnych sekcji (`[ai]`, `[smtp]`, `[social]`).
+    Nigdy nie rzuca wyjątku poza środowiskiem Streamlit ani przy braku pliku secrets.toml.
+    """
+    try:
+        import streamlit as st
+
+        secrets = getattr(st, "secrets", None)
+        if secrets is None:
+            return ""
+        if key in secrets:
+            val = secrets[key]
+            return str(val).strip() if val is not None else ""
+        for section in ("ai", "smtp", "social", "email", "general"):
+            if section in secrets:
+                sub = secrets[section]
+                if hasattr(sub, "get") and sub.get(key) is not None:
+                    return str(sub.get(key)).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def get_secret_value(key: str, default: str = "") -> str:
+    """
+    Jednolity, bezpieczny odczyt konfiguracji po stronie serwera:
+    1) lokalny plik `.env` / zmienne środowiskowe systemu (Cloud Run, Render, Docker),
+    2) szyfrowany magazyn `st.secrets` (Streamlit Community Cloud),
+    3) wartość domyślna.
+    """
+    load_dotenv(ENV_PATH, override=False)
+    env_val = os.getenv(key, "").strip()
+    if env_val:
+        return env_val
+    sec_val = _read_streamlit_secret(key)
+    if sec_val:
+        return sec_val
+    return default
+
+
+def is_gemini_server_managed() -> bool:
+    """Zwraca True, jeśli GEMINI_API_KEY pochodzi z bezpiecznych sekretów serwera (.env / st.secrets / env)."""
+    return bool(get_secret_value("GEMINI_API_KEY", ""))
+
+
 def get_gemini_api_key() -> str:
-    """Dynamicznie odczytuje GEMINI_API_KEY (przeładowując .env bez konieczności restartu serwera)."""
+    """
+    Dynamicznie odczytuje GEMINI_API_KEY:
+    1) z `.env` / zmiennych środowiskowych / `st.secrets` (preferowane na hostingu — działa od razu dla każdego),
+    2) opcjonalnie z tymczasowego klucza sesji (`st.session_state`), jeśli brak klucza serwerowego.
+    """
     load_dotenv(ENV_PATH, override=True)
-    return os.getenv("GEMINI_API_KEY", "").strip()
+    server_key = get_secret_value("GEMINI_API_KEY", "")
+    if server_key:
+        return server_key
+    try:
+        import streamlit as st
+
+        sess_key = str(st.session_state.get("session_gemini_api_key", "") or "").strip()
+        if sess_key:
+            return sess_key
+    except Exception:
+        pass
+    return ""
+
+
+def get_smtp_server_config() -> dict[str, object]:
+    """
+    Odczytuje konfigurację serwera wysyłkowego SMTP ze zmiennych środowiskowych / `.env` / `st.secrets`.
+    Gdy host + user + password są ustawione po stronie serwera, aplikacja wysyła raporty każdemu
+    użytkownikowi bez pokazywania haseł i bez konieczności ręcznej konfiguracji SMTP.
+    """
+    load_dotenv(ENV_PATH, override=False)
+    host = get_secret_value("SMTP_HOST", "")
+    port_raw = get_secret_value("SMTP_PORT", "587")
+    try:
+        port = int(port_raw)
+    except Exception:
+        port = 587
+    user = get_secret_value("SMTP_USER", "")
+    password = get_secret_value("SMTP_PASSWORD", "")
+    sender = get_secret_value("SMTP_FROM", "") or user
+    default_recipient = get_secret_value("ALERT_RECIPIENT_EMAIL", "")
+    return {
+        "host": host,
+        "port": port,
+        "user": user,
+        "password": password,
+        "sender": sender,
+        "default_recipient": default_recipient,
+        "managed_by_server": bool(host and user and password),
+    }
 
 
 def get_x_bearer_token() -> str:
-    """Dynamicznie odczytuje X_BEARER_TOKEN z pliku .env."""
+    """Dynamicznie odczytuje X_BEARER_TOKEN z pliku .env / zmiennych środowiskowych / st.secrets."""
     load_dotenv(ENV_PATH, override=True)
-    return os.getenv("X_BEARER_TOKEN", "").strip()
+    return get_secret_value("X_BEARER_TOKEN", "")
+
+
+def get_reddit_credentials() -> tuple[str, str]:
+    """Dynamicznie odczytuje opcjonalne klucze Reddit OAuth2 (REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET)."""
+    load_dotenv(ENV_PATH, override=True)
+    client_id = get_secret_value("REDDIT_CLIENT_ID", "")
+    client_secret = get_secret_value("REDDIT_CLIENT_SECRET", "")
+    return client_id, client_secret
 
 # ==========================================
 # 1. USTAWIENIA WEB3 I PORTFELA (READ-ONLY)
@@ -27,16 +125,18 @@ ETH_FALLBACK_RPC_URLS = [
     "https://rpc.ankr.com/eth",
 ]
 
-# Obsługiwane sieci EVM (Multi-chain read-only: Ethereum Mainnet + sieci L2)
+# Obsługiwane sieci EVM (Multi-chain read-only: Ethereum Mainnet + L2 + BSC)
 WEB3_NETWORKS = {
     "ethereum": {
         "label": "Ethereum Mainnet",
+        "short": "ETH",
         "native_symbol": "ETH",
         "native_coingecko_id": "ethereum",
         "rpcs": ETH_FALLBACK_RPC_URLS,
     },
     "arbitrum": {
         "label": "Arbitrum One (L2)",
+        "short": "ARB",
         "native_symbol": "ETH",
         "native_coingecko_id": "ethereum",
         "rpcs": [
@@ -46,11 +146,42 @@ WEB3_NETWORKS = {
     },
     "polygon": {
         "label": "Polygon PoS (L2)",
-        "native_symbol": "MATIC",
-        "native_coingecko_id": "matic-network",
+        "short": "POL",
+        "native_symbol": "POL",
+        "native_coingecko_id": "polygon-ecosystem-token",
         "rpcs": [
             os.getenv("POLYGON_RPC_URL", "https://polygon-bor-rpc.publicnode.com"),
             "https://polygon-rpc.com",
+        ],
+    },
+    "base": {
+        "label": "Base (L2)",
+        "short": "BASE",
+        "native_symbol": "ETH",
+        "native_coingecko_id": "ethereum",
+        "rpcs": [
+            os.getenv("BASE_RPC_URL", "https://mainnet.base.org"),
+            "https://base-rpc.publicnode.com",
+        ],
+    },
+    "optimism": {
+        "label": "Optimism (L2)",
+        "short": "OP",
+        "native_symbol": "ETH",
+        "native_coingecko_id": "ethereum",
+        "rpcs": [
+            os.getenv("OPTIMISM_RPC_URL", "https://mainnet.optimism.io"),
+            "https://optimism-rpc.publicnode.com",
+        ],
+    },
+    "bsc": {
+        "label": "BNB Smart Chain",
+        "short": "BSC",
+        "native_symbol": "BNB",
+        "native_coingecko_id": "binancecoin",
+        "rpcs": [
+            os.getenv("BSC_RPC_URL", "https://bsc-dataseed.binance.org"),
+            "https://bsc-rpc.publicnode.com",
         ],
     },
 }
@@ -70,6 +201,11 @@ BINANCE_SYMBOLS = {
     "uniswap": "UNIUSDT",
     "aave": "AAVEUSDT",
     "pax-gold": "PAXGUSDT",
+    "tron": "TRXUSDT",
+    "litecoin": "LTCUSDT",
+    "dogecoin": "DOGEUSDT",
+    "polygon-ecosystem-token": "POLUSDT",
+    "matic-network": "POLUSDT",
 }
 
 # Darmowe źródła społecznościowe (Bluesky AT Protocol, Mastodon public hashtags, Reddit)
@@ -128,6 +264,11 @@ ASSET_METADATA = {
     "tether": {"symbol": "USDT", "name": "Tether USD", "keywords": ["tether", "usdt", "stablecoin"]},
     "usd-coin": {"symbol": "USDC", "name": "USD Coin", "keywords": ["usdc", "circle", "stablecoin"]},
     "pax-gold": {"symbol": "PAXG", "name": "PAX Gold", "keywords": ["paxg", "pax gold", "gold", "złoto"]},
+    "tron": {"symbol": "TRX", "name": "TRON", "keywords": ["tron", "trx"]},
+    "litecoin": {"symbol": "LTC", "name": "Litecoin", "keywords": ["litecoin", "ltc"]},
+    "dogecoin": {"symbol": "DOGE", "name": "Dogecoin", "keywords": ["dogecoin", "doge"]},
+    "polygon-ecosystem-token": {"symbol": "POL", "name": "Polygon", "keywords": ["polygon", "matic", "pol"]},
+    "matic-network": {"symbol": "POL", "name": "Polygon", "keywords": ["polygon", "matic", "pol"]},
 }
 
 # ==========================================

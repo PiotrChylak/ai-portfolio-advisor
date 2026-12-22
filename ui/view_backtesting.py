@@ -12,6 +12,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from agents.brain import AnalysisCycleResult
+from agents.scraper import fetch_sp500_history
 from config import ASSET_METADATA, MARKET_WATCHLIST, RISK_FREE_RATE_ANNUAL, get_gemini_api_key
 from database.db_manager import DatabaseManager
 from testing.nlp_benchmark import download_and_warm_finbert, is_finbert_cached, run_nlp_comparison
@@ -21,6 +22,7 @@ from testing.simulator import (
     evaluate_recorded_recommendations,
     run_black_swan_stress_test,
 )
+from ui.ai_summary_box import render_ai_summary_panel
 from ui.styles import (
     apply_chart_theme,
     format_usd,
@@ -37,8 +39,8 @@ def render_backtesting_tab(db: DatabaseManager, cycle: AnalysisCycleResult | Non
         "Tryb analizy badawczej",
         options=[
             "Pojedyncze aktywo",
-            "Cały portfel (Multi-Asset + Walk-Forward)",
-            "Porównanie modeli NLP (Leksykon vs FinBERT vs Gemini)",
+            "Cały portfel",
+            "Porównanie modeli NLP",
         ],
         horizontal=True,
         label_visibility="collapsed",
@@ -46,9 +48,9 @@ def render_backtesting_tab(db: DatabaseManager, cycle: AnalysisCycleResult | Non
     )
     st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
 
-    if mode.startswith(""):
+    if mode.startswith("Pojedyncze"):
         _render_single_asset_backtest(db)
-    elif mode.startswith(""):
+    elif mode.startswith("Cały portfel"):
         _render_portfolio_backtest(db, cycle)
     else:
         _render_nlp_lab(db)
@@ -67,7 +69,7 @@ def _render_single_asset_backtest(db: DatabaseManager) -> None:
         )
     with c_params:
         st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
-        with st.expander("Parametry symulacji (kapitał, prowizja, poślizg, Rf)", expanded=False, icon=":material/tune:"):
+        with st.expander("Parametry symulacji", expanded=False, icon=":material/tune:"):
             p1, p2, p3, p4 = st.columns(4)
             initial_capital = p1.number_input("Kapitał ($)", min_value=1000.0, max_value=1_000_000.0, value=10_000.0, step=1000.0, key="bt_cap")
             fee_bps = p2.number_input("Prowizja (bps)", min_value=0.0, max_value=100.0, value=10.0, step=2.5, help="10 bps = 0.10% wartości transakcji.", key="bt_fee")
@@ -87,6 +89,7 @@ def _render_single_asset_backtest(db: DatabaseManager) -> None:
 
     news_items = db.get_news_items(asset_id=asset_id, limit=180)
     gpr_df = db.get_macro_series("GPR", limit=365)
+    sp500_df = fetch_sp500_history(db=db, days=365)
     decision_cfg = db.load_decision_config()
 
     sym = catalog.get(asset_id, {}).get("symbol", asset_id.upper())
@@ -101,49 +104,95 @@ def _render_single_asset_backtest(db: DatabaseManager) -> None:
         fee_bps=fee_bps,
         slippage_bps=slippage_bps,
         risk_free_annual=rf_pct / 100.0,
+        sp500_df=sp500_df,
     )
 
     if bt.equity_df.empty or len(bt.reports) < 3:
         st.error("Nie udało się przeprowadzić symulacji dla tego instrumentu.")
         return
 
-    # 1. Trzy karty porównawcze strategii
+    # 1. Karty porównawcze strategii (w tym klasyczny benchmark S&P 500)
     r_bh, r_tech, r_ai = bt.reports[0], bt.reports[1], bt.reports[2]
-    k1, k2, k3 = st.columns(3, gap="medium")
-    with k1:
+    r_sp500 = bt.reports[3] if len(bt.reports) >= 4 else None
+    kpi_cols = st.columns(4 if r_sp500 is not None else 3, gap="medium")
+    with kpi_cols[0]:
         render_kpi_card(
-            "Hybrydowy Agent AI (NLP + GPR)",
+            "Hybrydowy Agent AI",
             f"{r_ai.total_return_pct:+.2f}%",
             f"Sharpe: {r_ai.sharpe_ratio:.2f} • Sortino: {r_ai.sortino_ratio:.2f} • MaxDD: {r_ai.max_drawdown_pct:.1f}%",
             tone="good" if r_ai.total_return_pct >= r_bh.total_return_pct else "bad",
             help_text="Łączy analizę techniczną z sentymentem NLP i Blokadą Ochronną GPR, przechodząc do bezpiecznej przystani podczas szoków.",
         )
-    with k2:
+    with kpi_cols[1]:
         render_kpi_card(
-            "Tylko Analiza Techniczna",
+            "Analiza techniczna",
             f"{r_tech.total_return_pct:+.2f}%",
             f"Sharpe: {r_tech.sharpe_ratio:.2f} • Sortino: {r_tech.sortino_ratio:.2f} • MaxDD: {r_tech.max_drawdown_pct:.1f}%",
             help_text="Decyzje oparte wyłącznie na wskaźnikach cenowych (SMA/EMA, RSI, MACD), bez modułu wiadomości i GPR.",
         )
-    with k3:
+    with kpi_cols[2]:
         render_kpi_card(
-            "Buy & Hold (Benchmark)",
+            f"Buy & Hold · {sym}",
             f"{r_bh.total_return_pct:+.2f}%",
             f"Sharpe: {r_bh.sharpe_ratio:.2f} • Sortino: {r_bh.sortino_ratio:.2f} • MaxDD: {r_bh.max_drawdown_pct:.1f}%",
             help_text="Strategia pasywna „kup i trzymaj” przez cały okres — punkt odniesienia do oceny skuteczności Agenta.",
         )
+    if r_sp500 is not None:
+        with kpi_cols[3]:
+            render_kpi_card(
+                "Benchmark · S&P 500",
+                f"{r_sp500.total_return_pct:+.2f}%",
+                f"Sharpe: {r_sp500.sharpe_ratio:.2f} • Sortino: {r_sp500.sortino_ratio:.2f} • MaxDD: {r_sp500.max_drawdown_pct:.1f}%",
+                tone="good" if r_sp500.total_return_pct >= 0 else "warn",
+                help_text="Klasyczny benchmark rynku akcji USA (indeks S&P 500 ^GSPC) w identycznym oknie czasowym — porównanie krypto vs rynek tradycyjny.",
+            )
 
-    st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
+
+    # Uniwersalne Streszczenie AI dla Backtestu pojedynczego aktywa
+    bt_s_ctx = {
+        "symbol": sym,
+        "days": len(bt.equity_df),
+        "hybrid_ai": {"return_pct": r_ai.total_return_pct, "sharpe": r_ai.sharpe_ratio, "max_dd_pct": r_ai.max_drawdown_pct, "trades": r_ai.trades_count, "gpr_blocks": r_ai.protective_overrides},
+        "technical_only": {"return_pct": r_tech.total_return_pct, "sharpe": r_tech.sharpe_ratio, "max_dd_pct": r_tech.max_drawdown_pct},
+        "buy_and_hold": {"return_pct": r_bh.total_return_pct, "sharpe": r_bh.sharpe_ratio, "max_dd_pct": r_bh.max_drawdown_pct},
+        "sp500": {"return_pct": r_sp500.total_return_pct, "sharpe": r_sp500.sharpe_ratio, "max_dd_pct": r_sp500.max_drawdown_pct} if r_sp500 else None,
+        "decision_hit_rate_pct": bt.decision_summary.hit_rate_pct,
+        "net_vs_bh_usd": bt.decision_summary.net_vs_buy_hold_usd,
+    }
+    bt_s_fallback = [
+        f"**Porównanie zwrotów dla {sym}:** Hybrydowy Agent AI osiągnął **{r_ai.total_return_pct:+.2f}%** (Sharpe **{r_ai.sharpe_ratio:.2f}**) wobec **{r_bh.total_return_pct:+.2f}%** w Buy & Hold oraz **{r_tech.total_return_pct:+.2f}%** dla samej techniki.",
+        f"**Ochrona kapitału:** maksymalne obsunięcie Agenta AI wyniosło **{r_ai.max_drawdown_pct:.1f}%** wobec **{r_bh.max_drawdown_pct:.1f}%** w Buy & Hold przy **{r_ai.protective_overrides}** blokadach GPR.",
+        f"**Skuteczność decyzji:** trafność zmian kierunku to **{bt.decision_summary.hit_rate_pct:.1f}%**, a bilans netto wobec B&H wyniósł **{bt.decision_summary.net_vs_buy_hold_usd:+,.2f} $** po kosztach transakcyjnych.",
+    ]
+    render_ai_summary_panel(
+        module_key=f"bt_single_{asset_id}",
+        module_title=f"Backtest · {sym}",
+        focus_hint="Porównaj krótko Hybrydowego Agenta AI z Buy & Hold, samą techniką i S&P 500: wskaż, czy przewaga wynikała z wyższego zwrotu, czy z ograniczenia spadków.",
+        context_data=bt_s_ctx,
+        fallback_bullets=bt_s_fallback,
+        teaser=f"Zwięzła ocena wyników symulacji historycznej dla {sym}.",
+    )
+
+    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
 
     # 2. Wykres krzywych kapitału
     fig = go.Figure()
     fig.add_trace(
         go.Scatter(
             x=bt.equity_df["timestamp"], y=bt.equity_df["buy_and_hold"],
-            mode="lines", name="Buy & Hold (Benchmark)",
+            mode="lines", name=f"Buy & Hold ({sym})",
             line=dict(color="#52525B", width=1.8, dash="dot"),
         )
     )
+    if "sp500_benchmark" in bt.equity_df.columns:
+        fig.add_trace(
+            go.Scatter(
+                x=bt.equity_df["timestamp"], y=bt.equity_df["sp500_benchmark"],
+                mode="lines", name="Benchmark: S&P 500 (TradFi)",
+                line=dict(color="#1D4ED8", width=2.0, dash="longdash"),
+            )
+        )
     fig.add_trace(
         go.Scatter(
             x=bt.equity_df["timestamp"], y=bt.equity_df["technical_only"],
@@ -162,16 +211,17 @@ def _render_single_asset_backtest(db: DatabaseManager) -> None:
         split_ts = pd.to_datetime(bt.split_date, utc=True)
         fig.add_vline(x=split_ts, line_dash="dash", line_color="#111111", opacity=0.7)
         fig.add_annotation(
-            x=split_ts, y=1.03, yref="paper",
-            text="Out-of-Sample", showarrow=False, font=dict(color="#111111", size=11.5),
+            x=split_ts, y=0.98, yref="paper", yanchor="top",
+            text="Out-of-Sample", showarrow=False, font=dict(color="#111111", size=11),
+            bgcolor="rgba(255,255,255,0.85)", borderpad=2,
         )
 
-    apply_chart_theme(fig, height=430, title=f"Krzywa kapitału ({sym}, {len(bt.equity_df)} dni) • start ${initial_capital:,.0f} • koszty {fee_bps + slippage_bps:.1f} bps")
+    apply_chart_theme(fig, height=455, title=f"Krzywa kapitału ({sym}, {len(bt.equity_df)} dni) vs S&P 500 • start ${initial_capital:,.0f} • koszty {fee_bps + slippage_bps:.1f} bps")
     fig.update_layout(
         yaxis_title="Kapitał (USD)",
         hovermode="x unified",
-        margin=dict(l=16, r=16, t=64, b=58),
-        legend=dict(orientation="h", yanchor="top", y=-0.18, xanchor="left", x=0),
+        margin=dict(l=52, r=18, t=92, b=44),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
     )
     st.plotly_chart(fig, width="stretch")
 
@@ -223,8 +273,8 @@ def _render_single_asset_backtest(db: DatabaseManager) -> None:
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
 
     sub_hist_dec, sub_metrics_tbl = st.tabs([
-        f"Rozliczenie decyzji z symulacji ({len(bt.decision_outcomes)})",
-        "Pełna tabela metryk i eksport CSV",
+        f"Rozliczenie decyzji · {len(bt.decision_outcomes)}",
+        "Tabela metryk i eksport CSV",
     ])
 
     with sub_hist_dec:
@@ -318,7 +368,7 @@ def _render_single_asset_backtest(db: DatabaseManager) -> None:
             )
 
         if bt.oos_reports:
-            with st.expander(f"Weryfikacja Out-of-Sample (od {bt.split_date}) — test poza próbą", expanded=False):
+            with st.expander(f"Weryfikacja Out-of-Sample · od {bt.split_date}", expanded=False):
                 st.caption("Ostatnie 30% szeregu czasowego służy do sprawdzenia, czy przewaga strategii utrzymuje się poza okresem doboru parametrów.")
                 oos_df = pd.DataFrame([
                     {
@@ -399,6 +449,9 @@ def _render_portfolio_backtest(db: DatabaseManager, cycle: AnalysisCycleResult |
         histories["pax-gold"] = db.get_price_history("pax-gold", limit_days=365)
     if "bitcoin" not in histories:
         histories["bitcoin"] = db.get_price_history("bitcoin", limit_days=365)
+    sp500_hist = fetch_sp500_history(db=db, days=365)
+    if sp500_hist is not None and not sp500_hist.empty:
+        histories["sp500"] = sp500_hist
 
     news_items = db.get_news_items(limit=200)
     gpr_df = db.get_macro_series("GPR", limit=365)
@@ -427,7 +480,7 @@ def _render_portfolio_backtest(db: DatabaseManager, cycle: AnalysisCycleResult |
     k1, k2, k3 = st.columns(3, gap="medium")
     with k1:
         render_kpi_card(
-            "Portfel Hybrydowy AI (Rotacja)",
+            "Portfel Hybrydowy AI",
             f"{r_ai.total_return_pct:+.2f}%",
             f"Sharpe: {r_ai.sharpe_ratio:.2f} • MaxDD: {r_ai.max_drawdown_pct:.1f}% • Beta: {capm_ai.get('beta', 0):.2f} • Alfa: {capm_ai.get('alpha_pct', 0):+.1f}%",
             tone="good" if r_ai.total_return_pct >= r_bh.total_return_pct else "bad",
@@ -435,7 +488,7 @@ def _render_portfolio_backtest(db: DatabaseManager, cycle: AnalysisCycleResult |
         )
     with k2:
         render_kpi_card(
-            f"Portfel MPT (Rebalans {rebal_days}D)",
+            f"Portfel MPT · Rebalans {rebal_days}D",
             f"{r_reb.total_return_pct:+.2f}%",
             f"Sharpe: {r_reb.sharpe_ratio:.2f} • Sortino: {r_reb.sortino_ratio:.2f} • MaxDD: {r_reb.max_drawdown_pct:.1f}%",
             help_text="Klasyczne cykliczne przywracanie wag docelowych portfela co wybraną liczbę dni (z uwzględnieniem kosztów).",
@@ -448,11 +501,47 @@ def _render_portfolio_backtest(db: DatabaseManager, cycle: AnalysisCycleResult |
             help_text="Pasywne trzymanie początkowej alokacji bez rebalansowania i bez ochrony GPR.",
         )
 
-    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
+
+    # Uniwersalne Streszczenie AI dla Backtestu całego portfela
+    wf_wins = sum(1 for f in res.walk_forward_folds if f.ai_beats_bh)
+    pbt_ai_ctx = {
+        "assets": [catalog.get(c, {}).get("symbol", c.upper()) for c in res.assets_included],
+        "safe_haven": "USDT" if safe_haven == "tether" else "PAXG",
+        "avg_safe_haven_share_pct": res.avg_safe_haven_share_pct,
+        "ai_return_pct": r_ai.total_return_pct,
+        "ai_sharpe": r_ai.sharpe_ratio,
+        "ai_max_dd_pct": r_ai.max_drawdown_pct,
+        "ai_beta": capm_ai.get("beta", 0.0),
+        "ai_alpha_pct": capm_ai.get("alpha_pct", 0.0),
+        "mpt_return_pct": r_reb.total_return_pct,
+        "bh_return_pct": r_bh.total_return_pct,
+        "bh_max_dd_pct": r_bh.max_drawdown_pct,
+        "walk_forward_wins": f"{wf_wins}/{len(res.walk_forward_folds)}",
+        "benchmarks": [
+            {"name": b.strategy_name, "return_pct": b.total_return_pct, "sharpe": b.sharpe_ratio, "max_dd_pct": b.max_drawdown_pct}
+            for b in res.benchmark_reports
+        ],
+    }
+    pbt_fallback = [
+        f"**Efektywność Portfela AI:** zwrot **{r_ai.total_return_pct:+.2f}%** (Sharpe **{r_ai.sharpe_ratio:.2f}**, Alfa Jensena **{capm_ai.get('alpha_pct', 0):+.1f}%**) wobec **{r_bh.total_return_pct:+.2f}%** w Buy & Hold oraz **{r_reb.total_return_pct:+.2f}%** w MPT.",
+        f"**Kontrola obsunięć i Safe Haven:** średnio **{res.avg_safe_haven_share_pct:.1f}%** kapitału było chronione w bezpiecznej przystani, co dało MaxDD **{r_ai.max_drawdown_pct:.1f}%** wobec **{r_bh.max_drawdown_pct:.1f}%** w B&H.",
+        f"**Odporność Walk-Forward:** portfel AI pokonał Buy & Hold w **{wf_wins} z {len(res.walk_forward_folds)}** kroczących okien poza próbą.",
+    ]
+    render_ai_summary_panel(
+        module_key=f"bt_portfolio_{'_'.join(sorted(res.assets_included))}_{safe_haven}",
+        module_title="Backtest portfelowy",
+        focus_hint="Streść przewagi i słabości Portfela Hybrydowego AI wobec Buy & Hold, MPT, BTC i S&P 500 oraz oceń stabilność Walk-Forward.",
+        context_data=pbt_ai_ctx,
+        fallback_bullets=pbt_fallback,
+        teaser="Podsumuj wyniki całego portfela AI wobec benchmarków i walidacji Walk-Forward.",
+    )
+
+    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
 
     # Wykres krzywych portfela + zewnętrznych benchmarków rynkowych + dynamiczny udział Safe Haven
     show_ext_bench = st.checkbox(
-        "Pokaż zewnętrzne benchmarki rynkowe na wykresie (BTC Buy & Hold, Portfel 60/40, Złoto PAXG)",
+        "Pokaż zewnętrzne benchmarki rynkowe na wykresie (S&P 500, BTC Buy & Hold, Portfel 60/40, Złoto PAXG)",
         value=True,
         key="pbt_show_ext_bench",
     )
@@ -461,6 +550,8 @@ def _render_portfolio_backtest(db: DatabaseManager, cycle: AnalysisCycleResult |
     fig_p.add_trace(go.Scatter(x=res.equity_df["timestamp"], y=res.equity_df["rebalanced_mpt"], mode="lines", name=f"MPT Rebalans {rebal_days}D", line=dict(color="#0E7490", width=2.0)))
     fig_p.add_trace(go.Scatter(x=res.equity_df["timestamp"], y=res.equity_df["hybrid_ai_portfolio"], mode="lines", name="Portfel Hybrydowy AI", line=dict(color="#D48806", width=2.9)))
     if show_ext_bench:
+        if "benchmark_sp500" in res.equity_df.columns:
+            fig_p.add_trace(go.Scatter(x=res.equity_df["timestamp"], y=res.equity_df["benchmark_sp500"], mode="lines", name="Benchmark: S&P 500 (TradFi)", line=dict(color="#1D4ED8", width=2.1, dash="longdash")))
         if "benchmark_btc" in res.equity_df.columns:
             fig_p.add_trace(go.Scatter(x=res.equity_df["timestamp"], y=res.equity_df["benchmark_btc"], mode="lines", name="Benchmark: BTC Buy & Hold", line=dict(color="#0A0A0A", width=1.8, dash="dash")))
         if "benchmark_60_40" in res.equity_df.columns:
@@ -469,12 +560,12 @@ def _render_portfolio_backtest(db: DatabaseManager, cycle: AnalysisCycleResult |
             fig_p.add_trace(go.Scatter(x=res.equity_df["timestamp"], y=res.equity_df["benchmark_paxg"], mode="lines", name="Benchmark: Złoto (PAXG)", line=dict(color="#0A7A3E", width=1.6, dash="dot")))
 
     syms_lbl = ", ".join(catalog.get(c, {}).get("symbol", c.upper()) for c in res.assets_included)
-    apply_chart_theme(fig_p, height=410, title=f"Krzywa kapitału portfela ({syms_lbl}) vs Benchmarki • Safe Haven: {'USDT' if safe_haven == 'tether' else 'PAXG'}")
+    apply_chart_theme(fig_p, height=455, title=f"Krzywa kapitału portfela ({syms_lbl}) vs Benchmarki (w tym S&P 500) • Safe Haven: {'USDT' if safe_haven == 'tether' else 'PAXG'}")
     fig_p.update_layout(
         yaxis_title="Kapitał (USD)",
         hovermode="x unified",
-        margin=dict(l=16, r=16, t=60, b=64),
-        legend=dict(orientation="h", yanchor="top", y=-0.18, xanchor="left", x=0),
+        margin=dict(l=52, r=18, t=98, b=44),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
     )
     st.plotly_chart(fig_p, width="stretch")
 
@@ -497,8 +588,8 @@ def _render_portfolio_backtest(db: DatabaseManager, cycle: AnalysisCycleResult |
 
     # Tabela metryk + Benchmarki + CAPM (Sharpe, Sortino, Calmar, Information Ratio, Beta, Treynor, Alfa)
     render_html_safe(
-        '<div class="section-title">Tabela porównawcza portfeli i benchmarków (Sharpe, Sortino, Calmar, IR i CAPM)</div>'
-        '<div class="section-caption">Pełne zestawienie efektywności z zewnętrznymi benchmarkami rynkowymi (BTC, Portfel 60/40, Złoto PAXG) gotowe do eksportu CSV.</div>'
+        '<div class="section-title">Tabela porównawcza portfeli i benchmarków</div>'
+        '<div class="section-caption">Pełne zestawienie miar Sharpe, Sortino, Calmar, IR i CAPM wraz z benchmarkami rynkowymi S&P 500, BTC, 60/40 i PAXG.</div>'
     )
     p_rows = []
     for r in res.reports + res.benchmark_reports:
@@ -525,7 +616,7 @@ def _render_portfolio_backtest(db: DatabaseManager, cycle: AnalysisCycleResult |
         style_signals_dataframe(
             p_df,
             delta_cols=["Zwrot (%)", "CAGR (%)", "Sharpe", "Sortino", "Calmar", "IR (vs BTC)", "Alfa Jensena (%)"],
-            bold_cols=["Strategia"],
+            bold_cols=["Strategia / Benchmark"],
         ),
         width="stretch",
         hide_index=True,
@@ -542,8 +633,8 @@ def _render_portfolio_backtest(db: DatabaseManager, cycle: AnalysisCycleResult |
     if res.walk_forward_folds:
         st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
         render_html_safe(
-            '<div class="section-title">Walidacja krocząca Walk-Forward (3 kolejne okna Out-of-Sample)</div>'
-            '<div class="section-caption">Sprawdza powtarzalność przewagi Portfela Hybrydowego AI w kolejnych podokresach (ochrona przed overfittingiem).</div>'
+            '<div class="section-title">Walidacja krocząca Walk-Forward</div>'
+            '<div class="section-caption">Sprawdza powtarzalność przewagi Portfela Hybrydowego AI w 3 kolejnych oknach poza próbą.</div>'
         )
         wf_df = pd.DataFrame([
             {
@@ -589,7 +680,7 @@ def _render_portfolio_backtest(db: DatabaseManager, cycle: AnalysisCycleResult |
 
     # Kontrolowany Stress-Test odporności na krach „Czarny Łabędź” (Taleb, 2007)
     st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
-    with st.expander("Stress-test odporności systemu: Krach „Czarny Łabędź” (Flash Crash + szok GPR)", expanded=False, icon=":material/bolt:"):
+    with st.expander("Stress-test · krach Czarny Łabędź i szok GPR", expanded=False, icon=":material/bolt:"):
         st.caption(
             "Kontrolowany test laboratoryjny weryfikujący mechanizm Blokady Ochronnej (bez look-ahead bias): "
             "po 50 dniach hossy pojawia się nagły szok geopolityczny (GPR = 1.85x MA30 + krytyczne newsy), "
@@ -646,26 +737,26 @@ def _render_nlp_lab(db: DatabaseManager) -> None:
     gemini_ready = bool(get_gemini_api_key())
 
     render_html_safe(
-        '<div class="section-title">Laboratorium Porównawcze Modeli NLP (Rozdz. 2.3.2 & 3–4)</div>'
+        '<div class="section-title">Laboratorium porównawcze modeli NLP</div>'
         '<div class="section-caption">Porównaj na tej samej próbie najnowszych nagłówków szybkość, rozkład klas oraz zgodność trzech silników sentymentu: '
-        'deterministycznego Leksykonu, lokalnego modelu transformerowego FinBERT oraz kontekstowego Google Gemini.</div>'
+        'deterministycznego Leksykonu, lokalnego FinBERTa oraz kontekstowego Google Gemini.</div>'
     )
 
     s1, s2, s3 = st.columns(3, gap="medium")
     with s1:
-        render_kpi_card("Leksykon PL/EN", "Gotowy ", "Szybki słownik finansowo-geopolityczny", tone="good")
+        render_kpi_card("Leksykon PL/EN", "Gotowy", "Szybki słownik finansowo-geopolityczny", tone="good")
     with s2:
         render_kpi_card(
-            "FinBERT (ProsusAI)",
-            "Gotowy " if finbert_ready else "Niepobrany",
-            "Model lokalny w cache HuggingFace" if finbert_ready else "Wymaga jednorazowego pobrania (~440 MB)",
+            "FinBERT",
+            "Gotowy" if finbert_ready else "Niepobrany",
+            "Lokalny model finansowy w pamięci" if finbert_ready else "Wymaga jednorazowego pobrania (~440 MB)",
             tone="good" if finbert_ready else "warn",
         )
     with s3:
         render_kpi_card(
-            "Google Gemini API",
-            "Gotowy " if gemini_ready else "Brak klucza",
-            "GEMINI_API_KEY wykryty w .env" if gemini_ready else "Ustaw GEMINI_API_KEY w pliku .env",
+            "Google Gemini AI",
+            "Gotowy" if gemini_ready else "Nieaktywny",
+            "Połączony i gotowy do analizy" if gemini_ready else "Skonfiguruj klucz w panelu bocznym",
             tone="good" if gemini_ready else "neutral",
         )
 
@@ -711,7 +802,10 @@ def _render_nlp_lab(db: DatabaseManager) -> None:
         return
 
     for note in bench.notes:
-        st.warning(note)
+        if any(tok in note.lower() for tok in ("cache", "zapasowego modelu")):
+            st.info(note)
+        else:
+            st.warning(note)
 
     if bench.agreement_matrix:
         ag_cols = st.columns(len(bench.agreement_matrix))
@@ -724,6 +818,27 @@ def _render_nlp_lab(db: DatabaseManager) -> None:
                     tone="good" if pct >= 70 else ("warn" if pct >= 50 else "bad"),
                 )
         st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+
+    # Uniwersalne Streszczenie AI dla porównania modeli NLP
+    nlp_ai_ctx = {
+        "agreement_matrix": bench.agreement_matrix,
+        "summary_rows": bench.summary_df.to_dict(orient="records") if not bench.summary_df.empty else [],
+    }
+    ag_txt = ", ".join(f"{k}: {v:.1f}%" for k, v in (bench.agreement_matrix or {}).items()) or "porównanie pojedynczego silnika"
+    nlp_fallback = [
+        f"**Zgodność klasyfikacji modeli NLP:** {ag_txt}.",
+        f"**Rozkład ocen:** zestawienie obejmuje **{len(bench.headlines_df)}** najnowszych nagłówków rynkowych z pełnym porównaniem szybkości i polaryzacji.",
+        "**Wniosek praktyczny:** łączenie lokalnego FinBERTa z kontekstowym Gemini minimalizuje zarówno błędy słownikowe, jak i koszty zapytań.",
+    ]
+    render_ai_summary_panel(
+        module_key=f"bt_nlp_{len(bench.headlines_df)}_{len(bench.agreement_matrix)}",
+        module_title="Porównanie modeli NLP",
+        focus_hint="Oceń krótko zgodność modeli NLP, różnice w szybkości i rozkładzie nastrojów oraz który silnik najlepiej sprawdza się w praktyce.",
+        context_data=nlp_ai_ctx,
+        fallback_bullets=nlp_fallback,
+        teaser="Krótkie podsumowanie porównania silników sentymentu NLP.",
+    )
+    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
 
     if not bench.summary_df.empty:
         st.markdown("##### Podsumowanie wydajności i rozkładu sentymentu")

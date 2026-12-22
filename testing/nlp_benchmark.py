@@ -3,7 +3,7 @@ Laboratorium Porównawcze Modeli NLP (Rozdz. 2.3.2 i Rozdz. 3–4 pracy magister
 Umożliwia bezpośrednie porównanie trzech silników analizy sentymentu na identycznej próbie nagłówków:
   1. LexiconSentimentAnalyzer (szybki, deterministyczny słownik finansowo-geopolityczny),
   2. FinBERTSentimentAnalyzer (ProsusAI/finbert — Araci, 2019),
-  3. GeminiSentimentAnalyzer (Google Gemini 2.5 Flash — ocena kontekstowa LLM).
+  3. GeminiSentimentAnalyzer (Google Gemini Flash — ocena kontekstowa LLM z retry, fallbackiem i cache).
 
 Wyznacza czas przetwarzania (ms/nagłówek), rozkład klas (POSITIVE/NEUTRAL/NEGATIVE),
 średni sentyment oraz współczynnik zgodności kierunków między modelami (gotowe do eksportu CSV).
@@ -11,18 +11,37 @@ Wyznacza czas przetwarzania (ms/nagłówek), rozkład klas (POSITIVE/NEUTRAL/NEG
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+import hashlib
+import html as html_lib
 import json
 import re
 import time
-from dataclasses import dataclass, field
 from typing import Any
 
 import pandas as pd
-import requests
 
 from config import FINBERT_MODEL_NAME, GEMINI_MODEL_NAME, get_gemini_api_key
 from core.models import NewsItem
-from modules.cognitive import FinBERTSentimentAnalyzer, LexiconSentimentAnalyzer
+from modules.cognitive import (
+    FinBERTSentimentAnalyzer,
+    LexiconSentimentAnalyzer,
+    call_gemini_generate_content,
+)
+
+
+# Cache ocen Gemini w pamięci procesu (oszczędza limit RPM przy wielokrotnym uruchamianiu porównania)
+_GEMINI_HEADLINE_CACHE: dict[str, tuple[float, str, str]] = {}
+
+
+def _clean_text(raw: str) -> str:
+    txt = html_lib.unescape(raw or "")
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    return " ".join(txt.split())
+
+
+def _cache_key(text: str) -> str:
+    return hashlib.sha1(text.strip().lower().encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -50,50 +69,133 @@ def download_and_warm_finbert() -> tuple[bool, str]:
     return False, f"Nie udało się pobrać FinBERT: {FinBERTSentimentAnalyzer._init_error}"
 
 
-def _batch_gemini_sentiment(texts: list[str], api_key: str, model_name: str = GEMINI_MODEL_NAME) -> list[tuple[float, str]] | None:
-    """Ocenia paczkę nagłówków jednym zbiorczym zapytaniem do Gemini (szybko i bez limitu RPM)."""
-    if not api_key or not texts:
+def _parse_gemini_sentiment_json(raw: str, expected_count: int) -> list[tuple[float, str]] | None:
+    """Odporny parser JSON — obsługuje tablicę [...], obiekt {"items":[...]} oraz bloki ```json```."""
+    if not raw:
         return None
-    indexed = [{"id": i, "text": t[:220]} for i, t in enumerate(texts)]
-    prompt = (
-        "Oceń wydźwięk rynkowy każdego z poniższych nagłówków dla rynku kryptowalut i makroekonomii. "
-        "Zwróć WYŁĄCZNIE poprawną tablicę JSON o dokładnie takiej samej liczbie elementów: "
-        '[{"id": 0, "score": <-1.0..1.0>, "label": "POSITIVE"|"NEGATIVE"|"NEUTRAL"}, ...].\n\n'
-        f"Nagłówki: {json.dumps(indexed, ensure_ascii=False)}"
-    )
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
+    parsed: Any = None
     try:
-        resp = requests.post(
-            endpoint,
-            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-            json={
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {
-                    "responseMimeType": "application/json",
-                    "thinkingConfig": {"thinkingBudget": 0},
-                },
-            },
-            timeout=35,
-        )
-        if resp.status_code != 200:
-            return None
-        raw = str(resp.json()["candidates"][0]["content"]["parts"][0]["text"])
-        match = re.search(r"\[.*\]", raw, re.DOTALL)
+        parsed = json.loads(cleaned)
+    except Exception:
+        match = re.search(r"\[.*\]", cleaned, re.DOTALL)
+        if not match:
+            match = re.search(r"\{.*\}", cleaned, re.DOTALL)
         if not match:
             return None
-        arr = json.loads(match.group(0))
-        by_id = {int(x["id"]): x for x in arr if isinstance(x, dict) and "id" in x}
-        out: list[tuple[float, str]] = []
-        for i in range(len(texts)):
-            item = by_id.get(i, {})
-            sc = round(float(max(-1.0, min(1.0, float(item.get("score", 0.0))))), 4)
-            lbl = str(item.get("label", "NEUTRAL")).upper()
-            if lbl not in {"POSITIVE", "NEGATIVE", "NEUTRAL"}:
-                lbl = "POSITIVE" if sc >= 0.12 else ("NEGATIVE" if sc <= -0.12 else "NEUTRAL")
-            out.append((sc, lbl))
-        return out
-    except Exception:
+        try:
+            parsed = json.loads(match.group(0))
+        except Exception:
+            return None
+
+    arr: list[Any] | None = None
+    if isinstance(parsed, list):
+        arr = parsed
+    elif isinstance(parsed, dict):
+        for v in parsed.values():
+            if isinstance(v, list):
+                arr = v
+                break
+    if not arr:
         return None
+
+    by_id: dict[int, dict[str, Any]] = {}
+    fallback_seq: list[dict[str, Any]] = []
+    for item in arr:
+        if not isinstance(item, dict):
+            continue
+        fallback_seq.append(item)
+        if "id" in item:
+            try:
+                by_id[int(item["id"])] = item
+            except Exception:
+                pass
+
+    out: list[tuple[float, str]] = []
+    for i in range(expected_count):
+        item = by_id.get(i) or (fallback_seq[i] if i < len(fallback_seq) else {})
+        raw_sc = item.get("score", 0.0)
+        try:
+            sc_num = float(str(raw_sc).replace(",", "."))
+        except Exception:
+            sc_num = 0.0
+        sc = round(float(max(-1.0, min(1.0, sc_num))), 4)
+        lbl = str(item.get("label", "NEUTRAL")).upper().strip()
+        if lbl not in {"POSITIVE", "NEGATIVE", "NEUTRAL"}:
+            lbl = "POSITIVE" if sc >= 0.12 else ("NEGATIVE" if sc <= -0.12 else "NEUTRAL")
+        out.append((sc, lbl))
+    return out
+
+
+def _batch_gemini_sentiment(
+    texts: list[str],
+    api_key: str,
+    model_name: str = GEMINI_MODEL_NAME,
+    chunk_size: int = 12,
+) -> tuple[list[tuple[float, str]] | None, str, str, int]:
+    """
+    Ocenia paczkę nagłówków w kawałkach (maks. 12 naraz) z cache w pamięci,
+    automatycznym retry oraz przełączeniem na model rezerwowy (np. gemini-3.5-flash-lite).
+    Zwraca: (wyniki | None, użyty_model, opis_błędu, liczba_trafień_cache).
+    """
+    if not api_key or not texts:
+        return None, model_name, "Brak GEMINI_API_KEY lub pusty zestaw nagłówków.", 0
+
+    clean_texts = [_clean_text(t)[:220] for t in texts]
+    results: list[tuple[float, str] | None] = [None] * len(clean_texts)
+    missing_indices: list[int] = []
+    used_models: list[str] = []
+    cache_hits = 0
+
+    for i, ct in enumerate(clean_texts):
+        ck = _cache_key(ct)
+        cached = _GEMINI_HEADLINE_CACHE.get(ck)
+        if cached is not None:
+            results[i] = (cached[0], cached[1])
+            used_models.append(cached[2])
+            cache_hits += 1
+        else:
+            missing_indices.append(i)
+
+    # Dziel brakujące nagłówki na lekkie paczki (max 12), aby uniknąć timeoutu i ucięcia JSON
+    for start in range(0, len(missing_indices), chunk_size):
+        chunk_idx = missing_indices[start : start + chunk_size]
+        indexed = [{"id": local_i, "text": clean_texts[orig_i]} for local_i, orig_i in enumerate(chunk_idx)]
+        prompt = (
+            "Oceń wydźwięk rynkowy każdego z poniższych nagłówków dla rynku kryptowalut i makroekonomii. "
+            "Zwróć WYŁĄCZNIE poprawną tablicę JSON o dokładnie takiej samej liczbie elementów: "
+            '[{"id": 0, "score": <-1.0..1.0>, "label": "POSITIVE"|"NEGATIVE"|"NEUTRAL"}, ...].\n\n'
+            f"Nagłówki: {json.dumps(indexed, ensure_ascii=False)}"
+        )
+
+        raw, used_mdl, err = call_gemini_generate_content(
+            prompt=prompt,
+            api_key=api_key,
+            model_name=model_name,
+            timeout=35,
+            json_mode=True,
+            temperature=0.15,
+            max_retries_per_model=2,
+        )
+        if not raw:
+            return None, used_mdl, err or "Brak odpowiedzi z Gemini API.", cache_hits
+
+        parsed_chunk = _parse_gemini_sentiment_json(raw, expected_count=len(chunk_idx))
+        if not parsed_chunk:
+            return None, used_mdl, f"{used_mdl}: nie udało się sparsować odpowiedzi JSON z Gemini.", cache_hits
+
+        used_models.append(used_mdl)
+        for orig_i, (sc, lbl) in zip(chunk_idx, parsed_chunk):
+            results[orig_i] = (sc, lbl)
+            _GEMINI_HEADLINE_CACHE[_cache_key(clean_texts[orig_i])] = (sc, lbl, used_mdl)
+
+        # Delikatna pauza między paczkami (ochrona limitu RPM na Free Tier)
+        if start + chunk_size < len(missing_indices):
+            time.sleep(0.45)
+
+    final_model = used_models[-1] if used_models else model_name
+    final_results = [(r[0], r[1]) if r is not None else (0.0, "NEUTRAL") for r in results]
+    return final_results, final_model, "", cache_hits
 
 
 def run_nlp_comparison(
@@ -107,9 +209,9 @@ def run_nlp_comparison(
     if not sample:
         return NLPBenchmarkResult(headlines_df=pd.DataFrame(), summary_df=pd.DataFrame())
 
-    texts = [f"{n.title}. {n.summary[:140]}" for n in sample]
+    texts = [_clean_text(f"{n.title}. {n.summary[:140]}") for n in sample]
     rows: list[dict[str, Any]] = [
-        {"Źródło": n.source, "Nagłówek": n.title[:105]}
+        {"Źródło": n.source, "Nagłówek": _clean_text(n.title)[:105]}
         for n in sample
     ]
     summary_rows: list[dict[str, Any]] = []
@@ -145,12 +247,12 @@ def run_nlp_comparison(
         else:
             notes.append("FinBERT nie jest jeszcze pobrany w lokalnym cache — użyj przycisku „Pobierz FinBERT”, aby włączyć go do porównania.")
 
-    # 3. Gemini API (zbiorczym zapytaniem, jeśli klucz w .env)
+    # 3. Gemini API (zbiorczo, z retry, fallbackiem modelu i cache nagłówków)
     if include_gemini:
         key = get_gemini_api_key()
         if key:
             t0 = time.perf_counter()
-            gem_res = _batch_gemini_sentiment(texts, key)
+            gem_res, used_mdl, err_detail, cache_hits = _batch_gemini_sentiment(texts, key)
             gem_ms = (time.perf_counter() - t0) * 1000.0
             if gem_res:
                 engines_active.append("Gemini")
@@ -158,9 +260,17 @@ def run_nlp_comparison(
                 for i, (sc, lbl) in enumerate(gem_res):
                     rows[i]["Gemini (wynik)"] = round(sc, 3)
                     rows[i]["Gemini (klasa)"] = lbl
-                summary_rows.append(_build_summary_row(f"Gemini ({GEMINI_MODEL_NAME})", gem_res, gem_ms))
+                summary_rows.append(_build_summary_row(f"Gemini ({used_mdl})", gem_res, gem_ms))
+                if used_mdl != GEMINI_MODEL_NAME:
+                    notes.append(
+                        f"Model główny ({GEMINI_MODEL_NAME}) był chwilowo zajęty — użyto zapasowego modelu {used_mdl}."
+                    )
+                if cache_hits == len(texts):
+                    notes.append("Wszystkie nagłówki były już w lokalnym cache Gemini (0 zapytań API — oszczędność limitu RPM).")
+                elif cache_hits > 0:
+                    notes.append(f"{cache_hits}/{len(texts)} nagłówków odczytano z cache Gemini (wysłano tylko nowe).")
             else:
-                notes.append("Zapytanie do Gemini API nie powiodło się (brak sieci lub limit API).")
+                notes.append(f"Zapytanie do Gemini API nie powiodło się: {err_detail}")
         else:
             notes.append("Brak GEMINI_API_KEY w .env — pominięto Gemini.")
 

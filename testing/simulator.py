@@ -97,6 +97,7 @@ class BacktestSimulator:
         slippage_bps: float = 5.0,
         risk_free_annual: float = RISK_FREE_RATE_ANNUAL,
         oos_fraction: float = 0.30,
+        sp500_df: pd.DataFrame | None = None,
     ) -> BacktestResult:
         """Uruchamia porównanie Buy&Hold vs Technika vs Hybrydowy Agent AI (z kosztami i OOS)."""
         if price_df is None or len(price_df) < 15:
@@ -146,19 +147,37 @@ class BacktestSimulator:
             cost_rate=total_cost_rate,
         )
 
-        equity_df = pd.DataFrame(
-            {
-                "timestamp": df["timestamp"],
-                "price": df["price"],
-                "buy_and_hold": bh_eq.round(2),
-                "technical_only": tech_eq.round(2),
-                "hybrid_ai_agent": ai_eq.round(2),
-                "tech_position": tech_pos,
-                "ai_position": ai_pos,
-                "gpr_ratio": df["gpr_ratio"].round(3),
-                "daily_sentiment": df["daily_sentiment"].round(3),
-            }
-        )
+        # 4b. Opcjonalny klasyczny benchmark TradFi: S&P 500 (^GSPC, weekendy = zamknięcie piątkowe, zero look-ahead)
+        sp_eq: pd.Series | None = None
+        sp_trading_eq: pd.Series | None = None
+        if sp500_df is not None and not sp500_df.empty and "price" in sp500_df.columns:
+            sp_daily = self.analytical._normalize_to_daily(sp500_df)
+            if not sp_daily.empty:
+                target_idx = pd.to_datetime(df["date_str"], utc=True)
+                sp_idx = pd.to_datetime(sp_daily["timestamp"].dt.strftime("%Y-%m-%d"), utc=True)
+                sp_ser = pd.Series(sp_daily["price"].values, index=sp_idx).groupby(level=0).last().sort_index()
+                aligned = sp_ser.reindex(sp_ser.index.union(target_idx)).sort_index().ffill().reindex(target_idx).bfill()
+                if aligned.notna().all() and float(aligned.iloc[0]) > 0:
+                    sp_eq = pd.Series((aligned.values / float(aligned.iloc[0])) * initial_capital, index=df.index)
+                    # Rzeczywiste dni sesyjne S&P 500 (bez sztucznych zer weekendowych) do rzetelnego Sharpe/Sortino/VaR (252 dni)
+                    sp_in_win = sp_ser.loc[(sp_ser.index >= target_idx.min()) & (sp_ser.index <= target_idx.max())]
+                    if len(sp_in_win) >= 5 and len(sp_in_win) < len(target_idx) * 0.85:
+                        sp_trading_eq = pd.Series((sp_in_win.values / float(sp_in_win.iloc[0])) * initial_capital)
+
+        eq_payload: dict[str, Any] = {
+            "timestamp": df["timestamp"],
+            "price": df["price"],
+            "buy_and_hold": bh_eq.round(2),
+            "technical_only": tech_eq.round(2),
+            "hybrid_ai_agent": ai_eq.round(2),
+            "tech_position": tech_pos,
+            "ai_position": ai_pos,
+            "gpr_ratio": df["gpr_ratio"].round(3),
+            "daily_sentiment": df["daily_sentiment"].round(3),
+        }
+        if sp_eq is not None:
+            eq_payload["sp500_benchmark"] = sp_eq.round(2)
+        equity_df = pd.DataFrame(eq_payload)
 
         reports = [
             evaluate_strategy_performance(
@@ -171,6 +190,21 @@ class BacktestSimulator:
                 "Hybrydowy Agent AI (Technika+NLP+GPR)", ai_eq, ai_pos, ai_trades, ai_win, override_count, ai_fees, risk_free_annual, benchmark_returns=bh_rets
             ),
         ]
+        if sp_eq is not None:
+            sp_rep = evaluate_strategy_performance(
+                "Benchmark: S&P 500 (TradFi)", sp_eq, None, 0, 0.0, 0, 0.0, risk_free_annual, benchmark_returns=bh_rets
+            )
+            if sp_trading_eq is not None:
+                # Koryguje zmienność, Sharpe, Sortino i VaR/CVaR o kalendarz sesyjny 252 dni/rok (brak sztucznego rozmycia weekendami)
+                tr_rep = evaluate_strategy_performance(
+                    "Benchmark: S&P 500 (TradFi)", sp_trading_eq, None, 0, 0.0, 0, 0.0, risk_free_annual, periods_per_year=252
+                )
+                sp_rep.annualized_volatility_pct = tr_rep.annualized_volatility_pct
+                sp_rep.sharpe_ratio = tr_rep.sharpe_ratio
+                sp_rep.sortino_ratio = tr_rep.sortino_ratio
+                sp_rep.var_95_daily_pct = tr_rep.var_95_daily_pct
+                sp_rep.cvar_95_daily_pct = tr_rep.cvar_95_daily_pct
+            reports.append(sp_rep)
 
         split_idx = max(5, int(len(equity_df) * (1.0 - oos_fraction)))
         split_date = str(equity_df["timestamp"].iloc[split_idx].strftime("%Y-%m-%d")) if split_idx < len(equity_df) else ""
@@ -182,6 +216,10 @@ class BacktestSimulator:
                 evaluate_strategy_performance("Technika (OOS)", oos["technical_only"], oos["tech_position"], 0, 0.0, 0, 0.0, risk_free_annual),
                 evaluate_strategy_performance("Hybrydowy Agent AI (OOS)", oos["hybrid_ai_agent"], oos["ai_position"], 0, 0.0, 0, 0.0, risk_free_annual),
             ]
+            if "sp500_benchmark" in oos.columns:
+                oos_reports.append(
+                    evaluate_strategy_performance("Benchmark: S&P 500 (OOS)", oos["sp500_benchmark"], None, 0, 0.0, 0, 0.0, risk_free_annual)
+                )
 
         return BacktestResult(
             asset_id=asset_id,
@@ -398,7 +436,13 @@ class BacktestSimulator:
             gpr_ma = float(df.loc[i, "gpr_ma"])
             ratio, mult, elevated = self.gpr_engine.compute_multiplier(gpr, gpr_ma)
             adj_sent = self.gpr_engine.adjust_score(raw_sent, mult, is_geopolitical=elevated)
-            combined = w_tech * tech + w_sent * adj_sent
+            # Gdy w dniu historycznym brak wiadomości i brak szoku GPR, nie rozwadniaj techniki „pustym” zerem o 45%
+            if abs(raw_sent) < 1e-6 and not elevated:
+                eff_ws = w_sent * 0.30
+                eff_wt = 1.0 - eff_ws
+                combined = eff_wt * tech + eff_ws * adj_sent
+            else:
+                combined = w_tech * tech + w_sent * adj_sent
 
             prev_pos = current
             reason = ""
@@ -739,31 +783,63 @@ class PortfolioBacktestSimulator:
                     reb_w = base_w.copy()
             eq_rebal[t] = max(0.01, eq_rebal[t - 1] * (1.0 + gross - fee))
 
-        # 3. Hybrydowy Portfel AI (rotacja wygaszonych składników do Safe Haven, z przesunięciem t-1)
+        # 3. Hybrydowy Portfel AI (rotacja wygaszonych składników do Safe Haven, z przesunięciem t-1
+        #    i naturalnym dryfem wag między zmianami sygnału — zero ukrytego darmowego rebalansowania!)
         sig_df = pd.DataFrame({c: ai_signals_map[c].reindex(prices_df.index).ffill().fillna(1.0) for c in assets})
-        prev_w = base_w.copy()
-        prev_sh = 0.0
+        curr_w = base_w.copy()
+        curr_sh = 0.0
+        prev_mask = np.ones(len(assets), dtype=float)
         ai_trades = 0
         ai_fees = 0.0
         for t in range(1, n):
             # Sygnały podjęte na zamknięciu dnia t-1 (zero look-ahead bias)
-            active_mask = sig_df.iloc[t - 1].values
-            target_risky_w = base_w * active_mask
-            target_sh_w = max(0.0, 1.0 - float(target_risky_w.sum()))
-
-            turnover = (float(np.sum(np.abs(target_risky_w - prev_w))) + abs(target_sh_w - prev_sh)) / 2.0
+            active_mask = (sig_df.iloc[t - 1].values >= 0.5).astype(float)
             fee = 0.0
-            if turnover > 0.02:
-                fee = turnover * cost_rate
-                ai_trades += 1
-                ai_fees += fee * 100.0
+
+            if not np.array_equal(active_mask, prev_mask):
+                next_w = curr_w.copy()
+                next_sh = float(curr_sh)
+
+                exiting = (prev_mask > 0.5) & (active_mask < 0.5)
+                if np.any(exiting):
+                    next_sh += float(next_w[exiting].sum())
+                    next_w[exiting] = 0.0
+
+                entering = (prev_mask < 0.5) & (active_mask > 0.5)
+                if np.any(entering) and next_sh > 1e-9:
+                    prev_inactive = prev_mask < 0.5
+                    denom = float(base_w[prev_inactive].sum())
+                    if denom > 1e-9:
+                        alloc_frac = min(1.0, float(base_w[entering].sum()) / denom)
+                        budget = next_sh * alloc_frac
+                        enter_base_sum = float(base_w[entering].sum())
+                        next_w[entering] = budget * (base_w[entering] / max(1e-9, enter_base_sum))
+                        next_sh = max(0.0, next_sh - budget)
+
+                tot_norm = max(1e-9, float(next_w.sum()) + next_sh)
+                next_w = next_w / tot_norm
+                next_sh = next_sh / tot_norm
+
+                turnover = (float(np.sum(np.abs(next_w - curr_w))) + abs(next_sh - curr_sh)) / 2.0
+                if turnover > 0.01:
+                    fee = turnover * cost_rate
+                    ai_trades += 1
+                    ai_fees += fee * 100.0
+                curr_w = next_w
+                curr_sh = next_sh
+                prev_mask = active_mask
 
             day_r = rets_df.iloc[t].values
-            port_r = float(np.dot(target_risky_w, day_r)) + target_sh_w * sh_rets[t] - fee
+            port_r = float(np.dot(curr_w, day_r)) + curr_sh * sh_rets[t] - fee
             eq_ai[t] = max(0.01, eq_ai[t - 1] * (1.0 + port_r))
-            safe_share_hist[t] = target_sh_w * 100.0
-            prev_w = target_risky_w
-            prev_sh = target_sh_w
+
+            # Naturalny dryf wag po zwrotach dnia t (spójny z Buy & Hold — brak sztucznej przewagi rebalansu)
+            drifted_w = curr_w * (1.0 + day_r)
+            drifted_sh = curr_sh * (1.0 + sh_rets[t])
+            tot_drifted = max(1e-9, float(drifted_w.sum()) + drifted_sh)
+            curr_w = drifted_w / tot_drifted
+            curr_sh = drifted_sh / tot_drifted
+            safe_share_hist[t] = curr_sh * 100.0
 
         # 4. Zewnętrzne benchmarki rynkowe (zalecenie metodologiczne: porównanie z rynkiem i 60/40)
         # 4a. Benchmark: Bitcoin (BTC) Buy & Hold
@@ -818,6 +894,25 @@ class PortfolioBacktestSimulator:
             if p_prices.notna().all() and float(p_prices.iloc[0]) > 0:
                 eq_paxg = (p_prices.values / float(p_prices.iloc[0])) * initial_capital
 
+        # 4d. Benchmark TradFi: S&P 500 (^GSPC — weekendy dziedziczą piątkowe zamknięcie, bez look-ahead)
+        eq_sp500 = None
+        sp_trading_eq_port: pd.Series | None = None
+        sp_trading_idx: pd.DatetimeIndex | None = None
+        sp_raw_ser: pd.Series | None = None
+        if "sp500" in price_histories and price_histories["sp500"] is not None and not price_histories["sp500"].empty:
+            sp_daily = self.single_sim.analytical._normalize_to_daily(price_histories["sp500"])
+            if not sp_daily.empty:
+                sp_idx = pd.to_datetime(sp_daily["timestamp"].dt.strftime("%Y-%m-%d"), utc=True)
+                sp_ser = pd.Series(sp_daily["price"].values, index=sp_idx).groupby(level=0).last().sort_index()
+                sp_prices = sp_ser.reindex(sp_ser.index.union(prices_df.index)).sort_index().ffill().reindex(prices_df.index).bfill()
+                if sp_prices.notna().all() and float(sp_prices.iloc[0]) > 0:
+                    eq_sp500 = (sp_prices.values / float(sp_prices.iloc[0])) * initial_capital
+                    sp_in_win = sp_ser.loc[(sp_ser.index >= prices_df.index.min()) & (sp_ser.index <= prices_df.index.max())]
+                    if len(sp_in_win) >= 5 and len(sp_in_win) < len(prices_df.index) * 0.85:
+                        sp_trading_eq_port = pd.Series((sp_in_win.values / float(sp_in_win.iloc[0])) * initial_capital)
+                        sp_trading_idx = sp_in_win.index
+                        sp_raw_ser = sp_in_win
+
         eq_dict: dict[str, Any] = {
             "timestamp": prices_df.index,
             "buy_and_hold": np.round(eq_bh, 2),
@@ -829,6 +924,8 @@ class PortfolioBacktestSimulator:
         }
         if eq_paxg is not None:
             eq_dict["benchmark_paxg"] = np.round(eq_paxg, 2)
+        if eq_sp500 is not None:
+            eq_dict["benchmark_sp500"] = np.round(eq_sp500, 2)
         equity_df = pd.DataFrame(eq_dict)
 
         m_al = equity_df["benchmark_btc"].pct_change().iloc[1:].reset_index(drop=True)
@@ -843,28 +940,51 @@ class PortfolioBacktestSimulator:
             evaluate_strategy_performance("Benchmark: Bitcoin (BTC) Buy & Hold", equity_df["benchmark_btc"], None, 0, 0.0, 0, 0.0, risk_free_annual, benchmark_returns=m_al),
             evaluate_strategy_performance("Benchmark: Portfel 60/40 (Krypto/Safe Haven)", equity_df["benchmark_60_40"], pd.Series(np.full(n, 0.6)), t60_trades, 0.0, 0, t60_fees, risk_free_annual, benchmark_returns=m_al),
         ]
+        bench_col_pairs: list[tuple[PerformanceReport, str]] = [
+            (benchmark_reports[0], "benchmark_btc"),
+            (benchmark_reports[1], "benchmark_60_40"),
+        ]
+        if "benchmark_sp500" in equity_df.columns:
+            rep_sp = evaluate_strategy_performance("Benchmark: S&P 500 (TradFi)", equity_df["benchmark_sp500"], None, 0, 0.0, 0, 0.0, risk_free_annual, benchmark_returns=m_al)
+            if sp_trading_eq_port is not None:
+                # Rzeczywiste 252 dni sesyjne/rok dla zmienności, Sharpe, Sortino i VaR/CVaR (zero rozmycia weekendami)
+                tr_sp = evaluate_strategy_performance("Benchmark: S&P 500 (TradFi)", sp_trading_eq_port, None, 0, 0.0, 0, 0.0, risk_free_annual, periods_per_year=252)
+                rep_sp.annualized_volatility_pct = tr_sp.annualized_volatility_pct
+                rep_sp.sharpe_ratio = tr_sp.sharpe_ratio
+                rep_sp.sortino_ratio = tr_sp.sortino_ratio
+                rep_sp.var_95_daily_pct = tr_sp.var_95_daily_pct
+                rep_sp.cvar_95_daily_pct = tr_sp.cvar_95_daily_pct
+            benchmark_reports.append(rep_sp)
+            bench_col_pairs.append((rep_sp, "benchmark_sp500"))
         if "benchmark_paxg" in equity_df.columns:
-            benchmark_reports.append(
-                evaluate_strategy_performance("Benchmark: Złoto on-chain (PAXG)", equity_df["benchmark_paxg"], None, 0, 0.0, 0, 0.0, risk_free_annual, benchmark_returns=m_al)
-            )
+            rep_px = evaluate_strategy_performance("Benchmark: Złoto on-chain (PAXG)", equity_df["benchmark_paxg"], None, 0, 0.0, 0, 0.0, risk_free_annual, benchmark_returns=m_al)
+            benchmark_reports.append(rep_px)
+            bench_col_pairs.append((rep_px, "benchmark_paxg"))
 
         # Miary CAPM względem benchmarku BTC dla wszystkich strategii i benchmarków (Górka, 2025)
         capm_metrics: dict[str, dict[str, float]] = {}
         var_m = float(m_al.var(ddof=1)) if len(m_al) >= 2 else 0.0
         rm_ann = float(m_al.mean()) * 365.0 if len(m_al) >= 1 else 0.0
-        capm_pairs = list(zip(reports, ["buy_and_hold", "rebalanced_mpt", "hybrid_ai_portfolio"])) + [
-            (benchmark_reports[0], "benchmark_btc"),
-            (benchmark_reports[1], "benchmark_60_40"),
-        ]
-        if len(benchmark_reports) >= 3:
-            capm_pairs.append((benchmark_reports[2], "benchmark_paxg"))
+        btc_by_ts = pd.Series(eq_btc, index=prices_df.index)
+        capm_pairs = list(zip(reports, ["buy_and_hold", "rebalanced_mpt", "hybrid_ai_portfolio"])) + bench_col_pairs
 
         for rep, col_name in capm_pairs:
-            p_al = equity_df[col_name].pct_change().iloc[1:].reset_index(drop=True)
-            beta = float(p_al.cov(m_al) / var_m) if var_m > 1e-12 else 0.0
-            rp_ann = float(p_al.mean()) * 365.0
-            treynor = ((rp_ann - risk_free_annual) / beta) if abs(beta) > 0.05 else 0.0
-            alpha_pct = (rp_ann - (risk_free_annual + beta * (rm_ann - risk_free_annual))) * 100.0
+            if col_name == "benchmark_sp500" and sp_trading_idx is not None and sp_raw_ser is not None and len(sp_trading_idx) >= 10:
+                # Wspólne dni sesyjne (252/rok): BTC między sesjami wchłania weekend, a S&P 500 nie ma sztucznych zer
+                p_tr = sp_raw_ser.pct_change().iloc[1:].reset_index(drop=True)
+                m_tr = btc_by_ts.reindex(sp_trading_idx).ffill().pct_change().iloc[1:].reset_index(drop=True)
+                var_m_tr = float(m_tr.var(ddof=1)) if len(m_tr) >= 2 else 0.0
+                beta = float(p_tr.cov(m_tr) / var_m_tr) if var_m_tr > 1e-12 else 0.0
+                rp_ann = float(p_tr.mean()) * 252.0
+                rm_ann_tr = float(m_tr.mean()) * 252.0
+                treynor = ((rp_ann - risk_free_annual) / beta) if abs(beta) > 0.05 else 0.0
+                alpha_pct = (rp_ann - (risk_free_annual + beta * (rm_ann_tr - risk_free_annual))) * 100.0
+            else:
+                p_al = equity_df[col_name].pct_change().iloc[1:].reset_index(drop=True)
+                beta = float(p_al.cov(m_al) / var_m) if var_m > 1e-12 else 0.0
+                rp_ann = float(p_al.mean()) * 365.0
+                treynor = ((rp_ann - risk_free_annual) / beta) if abs(beta) > 0.05 else 0.0
+                alpha_pct = (rp_ann - (risk_free_annual + beta * (rm_ann - risk_free_annual))) * 100.0
             capm_metrics[rep.strategy_name] = {
                 "beta": round(beta, 3),
                 "treynor": round(treynor, 3),

@@ -21,6 +21,7 @@ import schedule
 from agents.brain import BrainAgent
 from config import DEFAULT_WALLET_ADDRESS, REPORT_TIMES, SCRAPER_INTERVAL_MINUTES
 from database.db_manager import DatabaseManager
+from modules.opportunity_scanner import scan_market_opportunities
 
 
 def run_monitoring_job(
@@ -48,6 +49,18 @@ def run_monitoring_job(
     )
 
     if send_report:
+        try:
+            port_ids = {h.coingecko_id for h in result.holdings if not h.is_stablecoin}
+            market_opps, _ = scan_market_opportunities(
+                db=db,
+                macro=result.macro_snapshot,
+                portfolio_ids=port_ids,
+                recommendations=result.recommendations,
+                offline_mode=offline,
+                max_assets=32,
+            )
+        except Exception:
+            market_opps = None
         report_info = brain.notifier.generate_and_dispatch_report(
             portfolio_risk=result.portfolio_risk,
             macro=result.macro_snapshot,
@@ -56,6 +69,10 @@ def run_monitoring_job(
             report_type=report_type,
             send_external=True,
             ai_summary=result.portfolio_ai_summary,
+            opportunities=market_opps,
+            holdings=result.holdings,
+            technical_signals=result.technical_signals,
+            position_risk_rules=db.get_setting("position_risk_rules", None),
         )
         print(f"[{ts}] Raport #{report_info['report_id']} ({report_info['delivery_status']}): {report_info['subject']}")
 
@@ -67,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", action="store_true", help="Wygeneruj również raport zbiorczy (z --once).")
     parser.add_argument("--wallet", default=DEFAULT_WALLET_ADDRESS, help="Publiczny adres portfela (read-only).")
     parser.add_argument("--onchain", action="store_true", help="Użyj odczytu on-chain Web3 zamiast portfela demo.")
-    parser.add_argument("--nlp", default="auto", choices=["auto", "lexicon", "finbert", "gemini"], help="Silnik NLP.")
+    parser.add_argument("--nlp", default="auto", choices=["auto", "finbert_gemini", "lexicon", "finbert", "gemini"], help="Silnik NLP.")
     parser.add_argument("--offline", action="store_true", help="Wymuś tryb offline (cache/dane syntetyczne).")
     args = parser.parse_args(argv)
 
