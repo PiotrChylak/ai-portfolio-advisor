@@ -395,7 +395,7 @@ def open_profile_dialog(db: DatabaseManager) -> None:
                         st.error(msg_ch)
         return
 
-    tab_login, tab_reg = st.tabs(["Zaloguj się", "Utwórz trwały profil"])
+    tab_login, tab_reg = st.tabs(["Zaloguj się", "Utwórz profil"])
 
     with tab_login:
         with st.form("profile_login_form", clear_on_submit=False):

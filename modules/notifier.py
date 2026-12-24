@@ -16,13 +16,16 @@ import html as html_lib
 import re
 import smtplib
 from datetime import datetime
+from email.header import Header
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.utils import formataddr, parseaddr
 from typing import Any
 
 from config import (
     ALERT_RECIPIENT_EMAIL,
     SMTP_FROM,
+    SMTP_FROM_NAME,
     SMTP_HOST,
     SMTP_PASSWORD,
     SMTP_PORT,
@@ -54,6 +57,7 @@ class EmailSMTPChannel(NotificationChannel):
         user: str = SMTP_USER,
         password: str = SMTP_PASSWORD,
         sender: str = SMTP_FROM,
+        sender_name: str = SMTP_FROM_NAME,
         recipient: str = ALERT_RECIPIENT_EMAIL,
         server_managed: bool = False,
     ):
@@ -62,8 +66,41 @@ class EmailSMTPChannel(NotificationChannel):
         self.user = (user or "").strip()
         self.password = (password or "").strip()
         self.sender = (sender or self.user or "").strip()
+        self.sender_name = (sender_name or "").strip()
         self.recipient = (recipient or "").strip()
         self.server_managed = bool(server_managed)
+
+    def build_from_headers(self) -> tuple[str, str]:
+        """
+        Buduje poprawny (RFC 5322 + UTF-8) nagłówek `From` z nazwą wyświetlaną (np. `Prywatny Doradca Portfelowy`)
+        oraz osobny czysty adres koperty `envelope_from` dla `server.sendmail()` wymagany przez Gmail SMTP.
+        Obsługuje zarówno `SMTP_FROM=mail@gmail.com`, `SMTP_FROM=Prywatny Doradca Portfelowy`,
+        jak i pełny zapis `Prywatny Doradca Portfelowy <mail@gmail.com>`.
+        """
+        raw_sender = (self.sender or self.user or "").replace("\r", " ").replace("\n", " ").strip()
+        clean_user = (self.user or "").replace("\r", " ").replace("\n", " ").strip()
+        default_name = (self.sender_name or "Prywatny Doradca Portfelowy").replace("\r", " ").replace("\n", " ").strip()
+
+        parsed_name, parsed_addr = parseaddr(raw_sender)
+        if "@" in parsed_addr:
+            display_name = parsed_name.strip() or default_name
+            addr = parsed_addr.strip()
+        elif raw_sender:
+            # Podano samą nazwę wyświetlaną w SMTP_FROM bez adresu e-mail
+            display_name = raw_sender
+            addr = clean_user
+        else:
+            display_name = default_name
+            addr = clean_user
+
+        envelope_from = clean_user if ("@" in clean_user) else addr
+        header_addr = addr or envelope_from
+        if display_name and header_addr:
+            encoded_name = str(Header(display_name, "utf-8")) if not display_name.isascii() else display_name
+            from_header = formataddr((encoded_name, header_addr))
+        else:
+            from_header = header_addr or display_name
+        return from_header, envelope_from
 
     @classmethod
     def from_db_or_env(cls, db: DatabaseManager | None, recipient_override: str = "") -> "EmailSMTPChannel":
@@ -93,12 +130,14 @@ class EmailSMTPChannel(NotificationChannel):
             user = str(srv.get("user") or "").strip()
             password = str(srv.get("password") or "").strip()
             sender = str(srv.get("sender") or user).strip()
+            sender_name = str(srv.get("sender_name") or SMTP_FROM_NAME).strip()
         else:
             host = (saved.get("smtp_host") or str(srv.get("host") or "") or SMTP_HOST or "").strip()
             port = int(saved.get("smtp_port") or srv.get("port") or SMTP_PORT or 587)
             user = (saved.get("smtp_user") or str(srv.get("user") or "") or SMTP_USER or "").strip()
             password = (saved.get("smtp_password") or str(srv.get("password") or "") or SMTP_PASSWORD or "").strip()
             sender = (saved.get("smtp_from") or str(srv.get("sender") or "") or SMTP_FROM or user or "").strip()
+            sender_name = (saved.get("smtp_from_name") or str(srv.get("sender_name") or "") or SMTP_FROM_NAME).strip()
 
         return cls(
             host=host,
@@ -106,6 +145,7 @@ class EmailSMTPChannel(NotificationChannel):
             user=user,
             password=password,
             sender=sender,
+            sender_name=sender_name,
             recipient=recipient,
             server_managed=srv_managed,
         )
@@ -143,9 +183,10 @@ class EmailSMTPChannel(NotificationChannel):
         if not allowed_smtp:
             return False, smtp_err
         try:
+            from_header, envelope_from = self.build_from_headers()
             msg = MIMEMultipart("alternative")
             msg["Subject"] = subject
-            msg["From"] = self.sender
+            msg["From"] = from_header
             msg["To"] = self.recipient
             msg.attach(MIMEText(text_body, "plain", "utf-8"))
             msg.attach(MIMEText(html_body, "html", "utf-8"))
@@ -153,7 +194,7 @@ class EmailSMTPChannel(NotificationChannel):
             with smtplib.SMTP(self.host, self.port, timeout=14) as server:
                 server.starttls()
                 server.login(self.user, self.password)
-                server.sendmail(self.sender, [self.recipient], msg.as_string())
+                server.sendmail(envelope_from, [self.recipient], msg.as_string())
             return True, f"Wysłano raport e-mail na adres {self.recipient}."
         except Exception as exc:
             return False, f"Błąd wysyłki SMTP: {exc}"

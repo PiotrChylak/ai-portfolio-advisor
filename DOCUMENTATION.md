@@ -89,7 +89,7 @@ flowchart TD
 | `modules/decision_matrix.py` | `DecisionEngine`: fuzja ważona sygnałów (domyślnie Technika 50%, Sentyment NLP 35%, Kontrariański Fear & Greed 15%), reguły **Silnego Potwierdzenia**, **Blokady Behawioralnej**, monotonicznej **Blokady Ochronnej (Protective Override)** podczas szoku geopolitycznego GPR oraz rekomendacji rotacji do Safe Haven (USDT / PAXG). Zapewnia sanityzację `NaN`/`Inf` przed zapisem. |
 | `modules/opportunity_scanner.py` | Niezależny skaner okazji rynkowych w separacji od składu portfela: oddziela potwierdzone okazje wyprzedania (`MEAN_REVERSION`) i wybicia (`BREAKOUT`) od pułapek `FALLING_KNIFE` (wzajemnie wykluczające się z `is_stabilizing`) oraz aktywów przegrzanych (`OVERBOUGHT`). |
 | `modules/sell_simulator.py` | Symulator częściowej/pełnej sprzedaży (do USDT, PAXG lub gotówki Fiat) z szacunkiem polskiego podatku 19% PIT-38, przeliczeniem wpływu na VaR/HHI, oceną reguł Stop-Loss / Take-Profit i wykrywaniem efektu dyspozycji (deterministyczne klucze alertów SHA-1). |
-| `modules/notifier.py` | `EmailSMTPChannel` (STARTTLS, walidacja regex odbiorcy, ochrona przed wstrzykiwaniem nagłówków CRLF, twardy dzienny limit wysyłki serwera) oraz `NotificationManager` budujący responsywne raporty mobilne HTML + TXT (Executive Digest z portfelem, kluczowymi newsami, rekomendacjami i Top 5 okazjami). |
+| `modules/notifier.py` | `EmailSMTPChannel` (STARTTLS, RFC 5322 nazwa wyświetlana nadawcy domyślnie `Prywatny Doradca Portfelowy <SMTP_USER>` z czystą kopertą `envelope_from`, walidacja regex odbiorcy, ochrona CRLF, twardy dzienny limit wysyłki serwera) oraz `NotificationManager` budujący responsywne raporty mobilne HTML + TXT (Executive Digest z portfelem, kluczowymi newsami, rekomendacjami i Top 5 okazjami). |
 
 ### `testing/` — Laboratorium badawcze i ekonometryczne (Rozdz. 3–4 pracy mgr)
 | Plik | Rola |
@@ -151,7 +151,7 @@ flowchart TD
 | `GEMINI_DAILY_REQUEST_LIMIT` / `GEMINI_RPM_LIMIT` | `180` / `10` | Twarde bezpieczniki chroniące darmowy plan Google AI Studio. |
 | `NLP_PROVIDER` / `FINBERT_ALLOW_DOWNLOAD` | `auto` / `false` | Wybór silnika NLP; `false` zapobiega pobieraniu 440 MB wag FinBERT na Cloud Run. |
 | `GCS_BUCKET_NAME` / `GCS_PREFIX` / `MAX_CLOUD_PROFILES` | `""` / `ai_advisor` / `50` | Aktywuje trwałe profile i trwały cache w Google Cloud Storage + limit rejestracji kont. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_DAILY_LIMIT` | `587`, limit `40` | Serwerowy kanał wysyłki raportów e-mail Zero-Config (`SMTP_PASSWORD` w Secret Manager). |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_FROM_NAME`, `SMTP_DAILY_LIMIT` | `587`, `Prywatny Doradca Portfelowy`, limit `40` | Serwerowy kanał wysyłki raportów e-mail Zero-Config (`SMTP_PASSWORD` w Secret Manager; `SMTP_FROM_NAME` ustawia nazwę wyświetlaną nadawcy). |
 | `COINGECKO_API_KEY`, `ETH_RPC_URL`, `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `X_BEARER_TOKEN` | *(opcjonalne)* | Rozszerzenie limitów danych rynkowych i społecznościowych (aplikacja działa bez nich). |
 
 ---

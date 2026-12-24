@@ -1706,6 +1706,23 @@ class TestMultiAgentPortfolioSystem(unittest.TestCase):
         self.assertFalse(ok_bad)
         self.assertIn("Nieprawidłowy format", msg_bad)
 
+        # Poprawne formatowanie nazwy wyświetlanej nadawcy (RFC 5322) + czysta koperta Gmail SMTP
+        ch_default_name = EmailSMTPChannel(
+            host="smtp.gmail.com", port=587, user="fcpracamagisterska@gmail.com", password="secret",
+            sender="fcpracamagisterska@gmail.com", recipient="odbiorca@example.com",
+        )
+        hdr1, env1 = ch_default_name.build_from_headers()
+        self.assertEqual(hdr1, "Prywatny Doradca Portfelowy <fcpracamagisterska@gmail.com>")
+        self.assertEqual(env1, "fcpracamagisterska@gmail.com")
+
+        ch_name_only = EmailSMTPChannel(
+            host="smtp.gmail.com", port=587, user="fcpracamagisterska@gmail.com", password="secret",
+            sender="Prywatny Doradca Portfelowy", recipient="odbiorca@example.com",
+        )
+        hdr2, env2 = ch_name_only.build_from_headers()
+        self.assertEqual(hdr2, "Prywatny Doradca Portfelowy <fcpracamagisterska@gmail.com>")
+        self.assertEqual(env2, "fcpracamagisterska@gmail.com")
+
         # Dzienny limit wysyłek SMTP po stronie serwera
         tmp_store = cog_mod._GeminiCacheAndBudget(db_path=os.path.join(self.tmpdir.name, "smtp_lim.db"))
         with patch.object(cog_mod, "_GEMINI_STORE", tmp_store):

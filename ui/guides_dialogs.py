@@ -119,7 +119,7 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "title": "Wybierz portfel w panelu bocznym",
                 "intro": "Aplikacja uruchamia się na gotowym Portfelu Demo, ale w każdej chwili możesz pracować na własnych danych:",
                 "bullets": [
-                    ("Trwały profil lub Tryb Gość", "Możesz testować aplikację natychmiast bez rejestracji albo kliknąć „Zaloguj / Utwórz profil” w prawym górnym rogu ekranu, aby zapisać swój portfel, Symulator, decyzje HITL i raporty na stałe (z opcją automatycznego przeniesienia aktualnej sesji Gościa)."),
+                    ("Profil użytkownika lub szybki podgląd", "Możesz testować aplikację natychmiast bez logowania albo kliknąć „Zaloguj / Utwórz profil” w prawym górnym rogu ekranu, aby zapisać swój portfel, Symulator, decyzje HITL i raporty na koncie (z opcją automatycznego przeniesienia dotychczasowych zmian z bieżącej sesji)."),
                     ("Własny portfel demo", "W panelu bocznym (wysuwanym ikoną » w lewym górnym rogu) w sekcji „Portfele” kliknij „Stwórz / edytuj portfel demo” — dodaj posiadane aktywa, ich ilości oraz średnie ceny zakupu. Kolejne transze tego samego aktywa zostaną automatycznie uśrednione."),
                     ("Własne portfele publiczne", "Przełącz źródło na „Własne portfele” i wklej publiczne adresy Ethereum, Arbitrum, Polygon, Solana lub klucze publiczne Bitcoin xpub/ypub/zpub. System sam rozpozna sieci i zsumuje salda."),
                 ],
@@ -160,11 +160,11 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
             {
                 "tag": "KROK 5",
                 "accent": "gold",
-                "title": "Odbieraj raporty e-mail i pytaj Agenta AI",
-                "intro": "W zakładce „Raporty” wpisz swój adres e-mail i kliknij „Wygeneruj i wyślij”, aby otrzymać czytelny raport zbiorczy na telefon i komputer.",
+                "title": "Odbieraj raporty e-mail, poznaj działanie modelu i pytaj Agenta AI",
+                "intro": "W zakładce „Raporty” wpisz swój adres e-mail i kliknij „Wygeneruj i wyślij”, aby otrzymać czytelny raport Executive Digest od „Prywatny Doradca Portfelowy” (zoptymalizowany pod telefon i komputer).",
                 "bullets": [
-                    ("Czat z Agentem AI", "Pływający przycisk „Zapytaj Agenta AI” w prawym dolnym rogu działa w każdej zakładce — możesz w każdej chwili dopytać o konkretny wskaźnik, ryzyko lub pozycję."),
-                    ("Słownik pojęć i podpowiedzi", "Najedź na znak zapytania przy wybranej liczbie lub kliknij „Słownik” w panelu bocznym, aby sprawdzić znaczenie każdej miary."),
+                    ("Czat z Agentem AI i Streszczenie AI", "Oba pływające przyciski w prawym dolnym rogu działają w każdej zakładce — jednym kliknięciem streścisz bieżący ekran albo dopytasz Agenta o konkretny wskaźnik, ryzyko lub pozycję."),
+                    ("Działanie Systemu i Słownik pojęć", "W zakładce „Działanie Systemu” obejrzysz prosty, animowany schemat współpracy modeli na przykładzie Zgodnego wzrostu i Blokady Ochronnej, a pod znakiem zapytania (?) oraz w „Słowniku” sprawdzisz definicję każdej miary."),
                 ],
             },
         ],
@@ -202,7 +202,7 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "intro": "Aplikacja pełni wyłącznie funkcję doradczą — nigdy nie składa automatycznych zleceń kupna ani sprzedaży.",
                 "bullets": [
                     ("Wyłącznie adresy publiczne", "Odczyt portfela korzysta jedynie z adresów publicznych i kluczy rozszerzonych watch-only. Klucze prywatne (xprv/yprv/zprv) są automatycznie blokowane."),
-                    ("Trwałe profile użytkowników i tryb Gość", "Możesz testować aplikację od razu w tymczasowym Trybie Gość albo w 15 sekund utworzyć własny profil klikając „Zaloguj / Utwórz profil” w prawym górnym rogu ekranu, z automatycznym przeniesieniem dotychczasowego portfela. Dane każdego profilu są w pełni odizolowane i trwale synchronizowane (w chmurze w prywatnym Google Cloud Storage, lokalnie na dysku), a po kliknięciu swojego loginu w prawym górnym rogu możesz też pobrać kopię zapasową bazy (.db)."),
+                    ("Własny profil i prywatność danych", "Możesz korzystać od razu w tymczasowej sesji Gościa albo w 15 sekund utworzyć własny profil przyciskiem „Zaloguj / Utwórz profil” w prawym górnym rogu (z przeniesieniem bieżącego portfela). Dane każdego konta są w pełni odizolowane od pozostałych użytkowników, hasła są bezpiecznie hashowane, a po kliknięciu swojego loginu w prawym górnym rogu możesz zmienić hasło lub pobrać kopię zapasową bazy (.db)."),
                     ("Obiektywny sygnał rynkowy", "Średnia cena zakupu służy wyłącznie do liczenia PnL, alertów Stop-Loss / Take-Profit i ostrzeżeń przed efektem dyspozycji — nigdy nie zniekształca obiektywnej oceny rynku."),
                 ],
             },
@@ -320,6 +320,18 @@ def get_thesis_guide_content() -> dict[str, list[dict[str, Any]]]:
                     ("Testy Paper Trading i trafność decyzji", "Porównaj rozliczenie decyzji „Na plus / Na minus” (w tym uniknięte spadki) oraz wynik portfela w wariancie z reinwestycją wg AI wobec pasywnego trzymania."),
                 ],
             },
+            {
+                "tag": "HIPOTEZY I PROTOKÓŁ",
+                "accent": "gold",
+                "title": "Proponowane hipotezy badawcze (H1–H4) i zamrożenie próby danych",
+                "intro": "Sformułuj mierzalne hipotezy weryfikowalne wprost tabelami z aplikacji:",
+                "bullets": [
+                    ("H1 (Ablacja i ochrona kapitału)", "Włączenie modułu NLP+GPR oraz Blokady Ochronnej ogranicza Max Drawdown i poprawia relację zysku do ryzyka (Sharpe / Sortino / Calmar) względem samej analizy technicznej oraz pasywnego Buy & Hold."),
+                    ("H2 (Ekonometryczna reakcja informacyjna)", "Zdarzenia o silnym egzogenicznym sentymencie NLP wywołują istotną ponadprzeciętną stopę zwrotu CAAR w krótkim oknie zdarzenia, przy czym dobór testu (t-Student vs BMP/Wilcoxon) wynika z formalnej weryfikacji 5 założeń."),
+                    ("H3 (Użyteczność i XAI)", "Interfejs z 4-punktowymi wyjaśnieniami, kontekstowym Streszczeniem AI i wizualizacją Działania Systemu osiąga akceptowalny wynik użyteczności (SUS ≥ 68 pkt) i obniża subiektywne obciążenie poznawcze (NASA-TLX)."),
+                    ("Zamrożenie spójnego pakietu CSV", "Ponieważ aplikacja działa na żywych notowaniach, wyeksportuj w jednym dniu komplet plików CSV (Backtest, Event Study, Benchmark NLP) oraz zrzuty ekranu, aby wszystkie tabele w Rozdziale 4 miały identyczny horyzont czasowy."),
+                ],
+            },
         ],
         "4. Badania UX, XAI i HITL": [
             {
@@ -367,6 +379,18 @@ def get_thesis_guide_content() -> dict[str, list[dict[str, Any]]]:
                     ("Wrażliwość parametrów i ryzyko przeuczenia", "Dobór wag Matrycy Decyzyjnej może zachowywać się odmiennie w różnych fazach cyklu rynkowego — dlatego kluczowa jest walidacja OOS, Walk-Forward i analiza wrażliwości."),
                     ("Zależność od zewnętrznych dostawców API", "Limity zapytań i zmiany polityk API (giełdy, social media, LLM) uzasadniają architekturę buforowania (SQLite) oraz deterministyczne mechanizmy fallback."),
                     ("Granice badań empirycznych i UX", "W backtestingu nie da się w 100% odwzorować płynności dużych zleceń ani stresu realnych pieniędzy, a w badaniu UX mała próba badanych ma charakter pilotażowy — warto podkreślić rolę HITL jako systemu wsparcia, nie gwarancji zysku."),
+                ],
+            },
+            {
+                "tag": "OBRONA PRACY",
+                "accent": "gold",
+                "title": "Typowe pytania komisji na obronie i gotowe linie argumentacji",
+                "intro": "Warto przygotować krótkie, konkretne odpowiedzi oparte na architekturze naszego systemu:",
+                "bullets": [
+                    ("Dlaczego Matryca Decyzyjna zamiast sieci neuronowej typu black-box?", "W finansach kluczowa jest przejrzystość (XAI), odporność na przeuczenie na krótkich szeregach krypto oraz kontrola ryzyka — deterministyczna matryca z testowalnymi progami + Blokada Ochronna pozwala dokładnie wyjaśnić każdą decyzję."),
+                    ("Jak zapobiegano look-ahead bias i błędowi selekcji?", "W backteście decyzja z końca dnia t jest realizowana od dnia t+1 przy realnym dryfie wag, a w Event Study wykluczono endogeniczne zdarzenia cenowe na rzecz egzogenicznego sentymentu NLP (potwierdzone 34 testami automatycznymi)."),
+                    ("Dlaczego tryb Read-Only i HITL zamiast bota transakcyjnego?", "Eliminuje ryzyko utraty kluczy prywatnych, błędów egzekucji i odpowiedzialności regulacyjnej (AI Act / MiCA) — człowiek zatwierdza każdą rekomendację z pełnym uzasadnieniem i warunkiem zmiany decyzji."),
+                    ("Dlaczego Cloud Run + Cloud Storage zamiast klasycznej bazy Cloud SQL?", "W badaniu pilotażowym i fazie MVP minimalizuje koszty stałe (~1–30 zł/3 mies., a potem ~0–3 zł/mies. zamiast ~50–60 zł/mies. za Cloud SQL) przy pełnej izolacji baz SQLite per profil i atomowych backupach WAL-safe."),
                 ],
             },
         ],

@@ -519,7 +519,7 @@ class CloudProfileManager:
             created_at=now_iso,
             last_sync_at=last_sync,
         )
-        return True, f"Utworzono trwały profil **{display_name}**.", info
+        return True, f"Utworzono profil **{display_name}**.", info
 
     def authenticate_profile(
         self,

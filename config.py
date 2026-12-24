@@ -89,6 +89,7 @@ def get_smtp_server_config() -> dict[str, object]:
     user = get_secret_value("SMTP_USER", "")
     password = get_secret_value("SMTP_PASSWORD", "")
     sender = get_secret_value("SMTP_FROM", "") or user
+    sender_name = get_secret_value("SMTP_FROM_NAME", "Prywatny Doradca Portfelowy")
     default_recipient = get_secret_value("ALERT_RECIPIENT_EMAIL", "")
     return {
         "host": host,
@@ -96,6 +97,7 @@ def get_smtp_server_config() -> dict[str, object]:
         "user": user,
         "password": password,
         "sender": sender,
+        "sender_name": sender_name,
         "default_recipient": default_recipient,
         "managed_by_server": bool(host and user and password),
     }
@@ -445,6 +447,7 @@ SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 SMTP_FROM = os.getenv("SMTP_FROM", SMTP_USER)
+SMTP_FROM_NAME = os.getenv("SMTP_FROM_NAME", "Prywatny Doradca Portfelowy")
 ALERT_RECIPIENT_EMAIL = os.getenv("ALERT_RECIPIENT_EMAIL", "")
 
 # Opcjonalny kanał komunikatora (Telegram Bot API)
