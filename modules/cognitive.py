@@ -107,6 +107,13 @@ class _GeminiCacheAndBudget:
         self._initialized = False
 
     def _connect(self) -> sqlite3.Connection:
+        if not self._initialized:
+            try:
+                from database.cloud_profiles import bootstrap_shared_cache_db
+
+                bootstrap_shared_cache_db(self.db_path)
+            except Exception:
+                pass
         db_dir = os.path.dirname(os.path.abspath(self.db_path))
         if db_dir:
             os.makedirs(db_dir, exist_ok=True)
@@ -206,8 +213,17 @@ class _GeminiCacheAndBudget:
                     if int(now) % 17 == 0:
                         conn.execute("DELETE FROM gemini_response_cache WHERE expires_at < ?", (now,))
                     conn.commit()
+                self._sync_shared_cache_async()
             except Exception:
                 pass
+
+    def _sync_shared_cache_async(self) -> None:
+        try:
+            from database.cloud_profiles import schedule_shared_cache_sync
+
+            schedule_shared_cache_sync(self.db_path)
+        except Exception:
+            pass
 
     def record_cache_hit(self) -> None:
         day = self._today_utc()
@@ -270,6 +286,7 @@ class _GeminiCacheAndBudget:
                         (day, max(0, int(prompt_tokens)), max(0, int(output_tokens))),
                     )
                     conn.commit()
+                self._sync_shared_cache_async()
             except Exception:
                 pass
 
@@ -329,7 +346,8 @@ class _GeminiCacheAndBudget:
                         (day,),
                     )
                     conn.commit()
-                    return True, ""
+                self._sync_shared_cache_async()
+                return True, ""
             except Exception:
                 return True, ""
 

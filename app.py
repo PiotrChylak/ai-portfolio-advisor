@@ -12,7 +12,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from agents.brain import BrainAgent
-from config import get_active_session_db_path
+from config import GCS_BUCKET_NAME, IS_CLOUD_RUN, get_active_session_db_path
 from database.db_manager import DatabaseManager
 from modules.sell_simulator import collect_active_alerts
 from ui.ai_summary_box import (
@@ -155,6 +155,20 @@ def main() -> None:
 
     # Przypięty, zablurowany górny pasek szklany z minimalistycznym logo, tytułem i statusami
     mode_badge = "Portfel Demo" if (not cycle or cycle.wallet_mode == "DEMO") else f"{cycle.wallet_mode} · tylko odczyt"
+    active_prof = st.session_state.get("active_profile")
+    profile_chip = ""
+    if isinstance(active_prof, dict) and active_prof.get("profile_id"):
+        p_name = str(active_prof.get("display_name") or active_prof.get("username") or "Profil")
+        p_store = "Google Cloud Storage" if active_prof.get("storage_backend") == "gcs" else "Zapis lokalny"
+        profile_chip = (
+            f'<span class="tb-chip" title="{html.escape(f"Trwały profil @{p_name} ({p_store})")}">'
+            f'{svg_icon("user")}<span class="tb-chip-txt">@{html.escape(p_name)}</span></span>'
+        )
+    elif IS_CLOUD_RUN or bool(GCS_BUCKET_NAME):
+        profile_chip = (
+            '<span class="tb-chip" title="Tryb Gość (sesja tymczasowa) — zaloguj się w panelu bocznym, aby trwale zapisywać portfel i historię">'
+            f'{svg_icon("user")}<span class="tb-chip-txt">Gość</span></span>'
+        )
     unread_count = int(collect_active_alerts(db, cycle)["total_count"])
     alert_chip = (
         f'<span class="tb-chip alert"><span class="tb-dot-red"></span>Alerty: {unread_count}</span>'
@@ -173,6 +187,7 @@ def main() -> None:
         '</div>'
         '</div>'
         '<div class="tb-right">'
+        f'{profile_chip}'
         f'<span class="tb-chip" title="{html.escape(mode_badge)}">{svg_icon("lock")}<span class="tb-chip-txt">{html.escape(mode_badge)}</span></span>'
         f'{alert_chip}'
         '</div>'

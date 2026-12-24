@@ -364,7 +364,15 @@ GEMINI_CACHE_TTL_SENTIMENT_SEC = int(os.getenv("GEMINI_CACHE_TTL_SENTIMENT_SEC",
 # 6. HARMONOGRAM RAPORTÓW, POWIADOMIENIA I BAZA DANYCH (Rozdz. 2.4)
 # ==========================================
 DB_PATH = os.getenv("DB_PATH", os.path.join(os.path.dirname(__file__), "database", "agent_data.db"))
-IS_CLOUD_RUN = bool(os.getenv("K_SERVICE", "").strip()) or os.getenv("MULTI_USER_ISOLATION", "false").lower() == "true"
+GCS_BUCKET_NAME = get_secret_value("GCS_BUCKET_NAME", "")
+GCS_PREFIX = get_secret_value("GCS_PREFIX", "ai_advisor")
+LOCAL_PROFILES_DIR = os.getenv("LOCAL_PROFILES_DIR", os.path.join(os.path.dirname(__file__), "database", "profiles"))
+MAX_CLOUD_PROFILES = int(os.getenv("MAX_CLOUD_PROFILES", "50"))
+IS_CLOUD_RUN = (
+    bool(os.getenv("K_SERVICE", "").strip())
+    or bool(GCS_BUCKET_NAME)
+    or os.getenv("MULTI_USER_ISOLATION", "false").lower() == "true"
+)
 SHARED_CACHE_DB_PATH = os.getenv(
     "SHARED_CACHE_DB_PATH",
     os.path.join("/tmp", "ai_advisor_shared_cache.db") if IS_CLOUD_RUN else DB_PATH,
@@ -377,12 +385,30 @@ SCRAPER_INTERVAL_MINUTES = int(os.getenv("SCRAPER_INTERVAL_MINUTES", "30"))
 def get_active_session_db_path() -> str:
     """
     Zwraca ścieżkę do bazy SQLite dla bieżącej sesji:
-    - Lokalnie: współdzielony trwały plik `DB_PATH` (zapamiętuje ustawienia między uruchomieniami).
-    - Na Google Cloud Run (`K_SERVICE` / `MULTI_USER_ISOLATION=true`): odizolowana prywatna baza
-      per sesja przeglądarki w `/tmp/ai_advisor_sessions/`, dzięki czemu użytkownicy otrzymujący
-      link NIE widzą nawzajem swoich adresów e-mail, portfeli ani decyzji HITL (podczas gdy cache
-      Gemini i budżet Free Tier pozostają współdzielone w `SHARED_CACHE_DB_PATH`).
+    1) Jeśli użytkownik jest zalogowany na trwały profil (`active_profile` w `st.session_state`):
+       zwraca ścieżkę do jego prywatnej bazy profilu (synchronizowanej z Google Cloud Storage
+       lub lokalnym katalogiem `database/profiles/`).
+    2) Lokalnie bez zalogowanego profilu: współdzielony trwały plik `DB_PATH`.
+    3) Na Google Cloud Run (`K_SERVICE` / `GCS_BUCKET_NAME` / `MULTI_USER_ISOLATION=true`) w trybie Gość:
+       odizolowana prywatna baza tymczasowa w `/tmp/ai_advisor_sessions/` (użytkownicy Gość nie widzą
+       nawzajem swoich danych, a jednym kliknięciem mogą utworzyć trwały profil w Cloud Storage).
     """
+    try:
+        import streamlit as st
+
+        active_prof = st.session_state.get("active_profile")
+        if isinstance(active_prof, dict) and active_prof.get("local_db_path") and active_prof.get("profile_id"):
+            prof_path = str(active_prof["local_db_path"])
+            try:
+                from database.cloud_profiles import get_profile_manager
+
+                get_profile_manager().bind_db_path(prof_path, str(active_prof["profile_id"]))
+            except Exception:
+                pass
+            return prof_path
+    except Exception:
+        pass
+
     if not IS_CLOUD_RUN:
         return DB_PATH
     try:
@@ -395,7 +421,7 @@ def get_active_session_db_path() -> str:
             return existing
         sess_dir = os.path.join("/tmp", "ai_advisor_sessions")
         os.makedirs(sess_dir, exist_ok=True)
-        # Lekkie czyszczenie nieaktywnych baz starszych niż 3 godziny (ochrona RAM /tmp na Cloud Run)
+        # Lekkie czyszczenie nieaktywnych tymczasowych baz Gościa starszych niż 3 godziny (ochrona RAM /tmp)
         now = time.time()
         try:
             for fname in os.listdir(sess_dir):
@@ -407,7 +433,7 @@ def get_active_session_db_path() -> str:
                         pass
         except OSError:
             pass
-        new_path = os.path.join(sess_dir, f"sess_{uuid.uuid4().hex[:16]}.db")
+        new_path = os.path.join(sess_dir, f"guest_{uuid.uuid4().hex[:16]}.db")
         st.session_state["_isolated_session_db_path"] = new_path
         return new_path
     except Exception:

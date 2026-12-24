@@ -6,7 +6,15 @@ from typing import Any
 
 import streamlit as st
 
-from config import DEFAULT_WALLET_ADDRESS, HISTORICAL_DAYS_DEFAULT, WEB3_NETWORKS, get_gemini_api_key
+from config import (
+    DEFAULT_WALLET_ADDRESS,
+    GCS_BUCKET_NAME,
+    HISTORICAL_DAYS_DEFAULT,
+    IS_CLOUD_RUN,
+    WEB3_NETWORKS,
+    get_gemini_api_key,
+)
+from database.cloud_profiles import get_profile_manager
 from database.db_manager import DatabaseManager
 from modules.cognitive import get_gemini_usage_stats
 from ui.chat_widget import open_ai_chat_dialog
@@ -318,8 +326,147 @@ def _wallet_key(addr: str) -> str:
     return s.lower() if s.lower().startswith(("0x", "bc1", "ltc1", "addr1")) else s
 
 
+def _reset_session_for_profile_switch() -> None:
+    """Czyści klucze stanu sesji zależne od bazy danych podczas logowania lub wylogowania."""
+    keep_keys = {"active_page", "ui_theme", "active_profile", "_isolated_session_db_path", "_prev_active_page"}
+    for key in list(st.session_state.keys()):
+        if key not in keep_keys:
+            st.session_state.pop(key, None)
+    st.session_state["force_run_cycle"] = True
+
+
+@st.dialog("Profil użytkownika", width="small")
+def open_profile_dialog(db: DatabaseManager) -> None:
+    """Obsługuje logowanie, tworzenie trwałego profilu (Cloud Storage / lokalnie) oraz zarządzanie kontem."""
+    mgr = get_profile_manager()
+    active_prof = st.session_state.get("active_profile")
+    storage_desc = (
+        "Google Cloud Storage (trwały zapis w chmurze)"
+        if mgr.is_gcs
+        else "Lokalny magazyn profili (`database/profiles/`)"
+    )
+
+    if isinstance(active_prof, dict) and active_prof.get("profile_id"):
+        pid = str(active_prof["profile_id"])
+        disp = str(active_prof.get("display_name") or active_prof.get("username") or "Profil")
+        sync_info = mgr.get_sync_status(pid)
+        last_sync = str(sync_info.get("last_sync_at") or active_prof.get("last_sync_at") or "")
+        sync_lbl = f"{last_sync[:16].replace('T', ' ')} UTC" if last_sync else "po kolejnym zapisie"
+
+        st.markdown(f"#### @{disp}")
+        st.caption(f"**Magazyn:** {storage_desc}  \n**Ostatnia synchronizacja:** `{sync_lbl}`")
+        if sync_info.get("error"):
+            st.warning(f"Ostatnia synchronizacja nie powiodła się: {sync_info['error']}")
+
+        c1, c2 = st.columns(2)
+        with c1:
+            if st.button("Synchronizuj teraz", icon=":material/cloud_upload:", type="primary", width="stretch", key="prof_sync_now"):
+                ok, info_msg = mgr.sync_db_path(db.db_path)
+                if ok:
+                    active_prof["last_sync_at"] = info_msg
+                    st.session_state["active_profile"] = active_prof
+                    st.success("Zapisano aktualny stan profilu.")
+                else:
+                    st.error(f"Nie udało się zsynchronizować: {info_msg}")
+        with c2:
+            if st.button("Wyloguj", icon=":material/logout:", width="stretch", key="prof_dlg_logout"):
+                mgr.sync_db_path(db.db_path)
+                st.session_state.pop("active_profile", None)
+                _reset_session_for_profile_switch()
+                st.rerun()
+
+        snap_bytes = mgr.export_db_snapshot_bytes(db.db_path)
+        if snap_bytes:
+            st.download_button(
+                "Pobierz kopię zapasową bazy (.db)",
+                data=snap_bytes,
+                file_name=f"doradca_{active_prof.get('username', 'profil')}.db",
+                mime="application/x-sqlite3",
+                icon=":material/download:",
+                width="stretch",
+                key="prof_download_backup",
+            )
+
+        with st.expander("Zmień hasło", expanded=False, icon=":material/key:"):
+            cur_pw = st.text_input("Obecne hasło", type="password", key="prof_chg_cur")
+            new_pw1 = st.text_input("Nowe hasło (min. 6 znaków)", type="password", key="prof_chg_new1")
+            new_pw2 = st.text_input("Powtórz nowe hasło", type="password", key="prof_chg_new2")
+            if st.button("Zapisz nowe hasło", width="stretch", key="prof_chg_save"):
+                if new_pw1 != new_pw2:
+                    st.error("Nowe hasła nie są identyczne.")
+                else:
+                    ok_ch, msg_ch = mgr.change_password(str(active_prof.get("username", "")), cur_pw, new_pw1)
+                    if ok_ch:
+                        st.success(msg_ch)
+                    else:
+                        st.error(msg_ch)
+        return
+
+    st.caption(
+        f"**Magazyn profili:** {storage_desc}. "
+        "Zaloguj się lub utwórz własny profil, aby Twój portfel, Symulator (Paper Trading), "
+        "decyzje HITL, śledzone aktywa i raporty były dostępne przy każdym kolejnym powrocie."
+    )
+
+    tab_login, tab_reg = st.tabs(["Zaloguj się", "Utwórz trwały profil"])
+
+    with tab_login:
+        with st.form("profile_login_form", clear_on_submit=False):
+            l_user = st.text_input("Login", placeholder="np. piotr.krypto")
+            l_pass = st.text_input("Hasło", type="password", placeholder="Wpisz hasło")
+            submitted_login = st.form_submit_button("Zaloguj się", type="primary", width="stretch")
+        if submitted_login:
+            ok, msg, info = mgr.authenticate_profile(l_user, l_pass)
+            if ok and info is not None:
+                st.session_state["active_profile"] = {
+                    "profile_id": info.profile_id,
+                    "username": info.username,
+                    "display_name": info.display_name,
+                    "local_db_path": info.local_db_path,
+                    "storage_backend": info.storage_backend,
+                    "last_sync_at": info.last_sync_at,
+                }
+                _reset_session_for_profile_switch()
+                st.rerun()
+            else:
+                st.error(msg)
+
+    with tab_reg:
+        with st.form("profile_register_form", clear_on_submit=False):
+            r_user = st.text_input("Wybierz login (3–32 znaki)", placeholder="np. anna_inv")
+            r_pass1 = st.text_input("Hasło (min. 6 znaków)", type="password")
+            r_pass2 = st.text_input("Powtórz hasło", type="password")
+            migrate_guest = st.checkbox(
+                "Przenieś mój bieżący portfel, symulator i ustawienia z tej sesji",
+                value=True,
+            )
+            submitted_reg = st.form_submit_button("Utwórz profil i zapisz dane", type="primary", width="stretch")
+        if submitted_reg:
+            if r_pass1 != r_pass2:
+                st.error("Podane hasła nie są identyczne.")
+            else:
+                ok, msg, info = mgr.register_profile(
+                    r_user,
+                    r_pass1,
+                    migrate_from_db_path=db.db_path if migrate_guest else None,
+                )
+                if ok and info is not None:
+                    st.session_state["active_profile"] = {
+                        "profile_id": info.profile_id,
+                        "username": info.username,
+                        "display_name": info.display_name,
+                        "local_db_path": info.local_db_path,
+                        "storage_backend": info.storage_backend,
+                        "last_sync_at": info.last_sync_at,
+                    }
+                    _reset_session_for_profile_switch()
+                    st.rerun()
+                else:
+                    st.error(msg)
+
+
 def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
-    """Renderuje panel sterowania z obsługą listy portfeli Multi-Chain (auto-wykrywanie sieci)."""
+    """Renderuje panel sterowania z obsługą trwałych profili i listy portfeli Multi-Chain."""
     with st.sidebar:
         run_cycle_clicked = st.button(
             "Odśwież analizę rynku",
@@ -342,6 +489,43 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
         with sb_g2:
             if st.button("Praca mgr", icon=":material/school:", width="stretch", key="sb_open_thesis_guide", help="Przewodnik metodologiczny do pracy magisterskiej: teoria, badania ilościowe, UX/XAI/HITL i ograniczenia"):
                 open_thesis_guide_dialog()
+
+        st.markdown("---")
+        st.markdown("##### Profil użytkownika")
+        active_prof = st.session_state.get("active_profile")
+        prof_mgr = get_profile_manager()
+        if isinstance(active_prof, dict) and active_prof.get("profile_id"):
+            p_disp = str(active_prof.get("display_name") or active_prof.get("username") or "Profil")
+            p_sync = prof_mgr.get_sync_status(str(active_prof["profile_id"]))
+            p_ts = str(p_sync.get("last_sync_at") or active_prof.get("last_sync_at") or "")
+            p_ts_short = f" · {p_ts[11:16]} UTC" if len(p_ts) >= 16 else ""
+            backend_lbl = "Cloud Storage" if prof_mgr.is_gcs else "Profil lokalny"
+            st.caption(f"**@{p_disp}** · {backend_lbl}{p_ts_short}")
+            pc1, pc2 = st.columns(2)
+            with pc1:
+                if st.button("Konto", icon=":material/manage_accounts:", width="stretch", key="sb_open_profile_account"):
+                    open_profile_dialog(db)
+            with pc2:
+                if st.button("Wyloguj", icon=":material/logout:", width="stretch", key="sb_logout_profile"):
+                    prof_mgr.sync_db_path(db.db_path)
+                    st.session_state.pop("active_profile", None)
+                    _reset_session_for_profile_switch()
+                    st.rerun()
+        else:
+            if IS_CLOUD_RUN or bool(GCS_BUCKET_NAME):
+                st.caption("Aktywny: **Tryb Gość** (sesja tymczasowa). Zaloguj się, aby zachować portfel i historię.")
+                btn_lbl = "Zaloguj / Utwórz profil"
+            else:
+                st.caption("Aktywny: **Lokalna baza** (zapis trwały na dysku).")
+                btn_lbl = "Przełącz / utwórz profil"
+            if st.button(
+                btn_lbl,
+                icon=":material/account_circle:",
+                width="stretch",
+                key="sb_open_profile_login",
+                help="Utwórz lub wczytaj własny profil (Login + Hasło), aby trwale zapisywać portfel, Paper Trading, decyzje HITL i raporty.",
+            ):
+                open_profile_dialog(db)
 
         st.markdown("---")
         st.markdown("##### Portfele")

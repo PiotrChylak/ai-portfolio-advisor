@@ -103,7 +103,27 @@ class BrainAgent:
         network: str = "auto",
         wallet_entries: list[dict[str, Any]] | None = None,
     ) -> AnalysisCycleResult:
-        """Uruchamia pełny cykl MAS: Portfel(e) Multi-chain -> Scraper -> NLP+GPR -> Technika+VaR+CAPM -> Decyzje -> Alerty."""
+        """Uruchamia pełny cykl MAS (z jednym atomowym zapisem profilu do Cloud Storage na końcu)."""
+        with self.db.batch_sync():
+            return self._run_full_cycle_impl(
+                wallet_address=wallet_address,
+                use_demo_wallet=use_demo_wallet,
+                historical_days=historical_days,
+                dispatch_external_alerts=dispatch_external_alerts,
+                network=network,
+                wallet_entries=wallet_entries,
+            )
+
+    def _run_full_cycle_impl(
+        self,
+        wallet_address: str = DEFAULT_WALLET_ADDRESS,
+        use_demo_wallet: bool = True,
+        historical_days: int = HISTORICAL_DAYS_DEFAULT,
+        dispatch_external_alerts: bool = False,
+        network: str = "auto",
+        wallet_entries: list[dict[str, Any]] | None = None,
+    ) -> AnalysisCycleResult:
+        """Właściwa realizacja pełnego cyklu MAS: Portfel(e) Multi-chain -> Scraper -> NLP+GPR -> Technika+VaR+CAPM -> Decyzje -> Alerty."""
         fallback_demo = use_demo_wallet or self.offline_mode
         custom_demo = self.db.get_setting("custom_demo_holdings", None)
         if not isinstance(custom_demo, list) or not custom_demo:

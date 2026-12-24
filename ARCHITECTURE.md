@@ -1,5 +1,7 @@
 # Architektura i Plan Rozwoju — System Wieloagentowy AI (Zarządzanie Portfelem)
 
+> Pełna, aktualna dokumentacja techniczna wszystkich 40+ plików, tabel bazy danych, profili Google Cloud Storage i zmiennych środowiskowych znajduje się w pliku **[`DOCUMENTATION.md`](DOCUMENTATION.md)**.
+
 Aplikacja implementuje system opisany w Rozdziałach 1 i 2 pracy magisterskiej jako modułowy **Multi-Agent System (MAS)** w języku Python, zaprojektowany specjalnie z myślą o **stopniowym rozwijaniu i łatwej podmianie pojedynczych komponentów** (bez naruszania reszty aplikacji).
 
 ---

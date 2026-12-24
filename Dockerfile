@@ -23,10 +23,10 @@ RUN pip install --no-cache-dir -r requirements-cloud.txt
 # Kopiujemy wyłącznie kod aplikacji (bez .env, .venv i lokalnych baz SQLite — wykluczone w .dockerignore)
 COPY . .
 
-# Uruchomienie bez uprawnień roota + bezpieczne prawa zapisu do /tmp (sesje i cache SQLite)
+# Uruchomienie bez uprawnień roota + bezpieczne prawa zapisu do /tmp (sesje, profile GCS i cache SQLite)
 RUN useradd -m -u 1000 appuser \
-    && mkdir -p /app/database /tmp/ai_advisor_sessions \
-    && chown -R appuser:appuser /app /tmp/ai_advisor_sessions
+    && mkdir -p /app/database /tmp/ai_advisor_sessions /tmp/ai_advisor_profiles \
+    && chown -R appuser:appuser /app /tmp/ai_advisor_sessions /tmp/ai_advisor_profiles
 USER appuser
 
 EXPOSE 8080

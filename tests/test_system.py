@@ -1776,6 +1776,110 @@ class TestMultiAgentPortfolioSystem(unittest.TestCase):
         self.assertTrue(np.isfinite(rec_nan.combined_score))
         self.assertTrue(np.isfinite(rec_nan.confidence))
 
+    def test_persistent_cloud_profiles_lifecycle_wal_sync_and_isolation(self) -> None:
+        from database.cloud_profiles import (
+            CloudProfileManager,
+            _LocalDirObjectStore,
+            reset_profile_manager_for_tests,
+        )
+
+        store_dir = os.path.join(self.tmpdir.name, "gcs_sim_bucket")
+        work_dir_1 = os.path.join(self.tmpdir.name, "container_1_tmp")
+        work_dir_2 = os.path.join(self.tmpdir.name, "container_2_tmp")
+
+        store = _LocalDirObjectStore(root_dir=store_dir)
+        mgr1 = CloudProfileManager(store=store, work_dir=work_dir_1, max_profiles=2)
+        reset_profile_manager_for_tests(mgr1)
+        try:
+            # 1. Walidacja loginu/hasła
+            ok_bad_u, _, _ = mgr1.register_profile("ab", "sekret123")
+            self.assertFalse(ok_bad_u)
+            ok_bad_p, _, _ = mgr1.register_profile("piotr.test", "123")
+            self.assertFalse(ok_bad_p)
+
+            # 2. Stan w tymczasowej bazie Gościa przed rejestracją (portfel demo + Paper Trading)
+            guest_db_path = os.path.join(self.tmpdir.name, "guest_session.db")
+            guest_db = DatabaseManager(db_path=guest_db_path)
+            guest_db.save_setting(
+                "custom_demo_holdings",
+                [{"coingecko_id": "bitcoin", "symbol": "BTC", "balance": 0.25, "avg_buy_price": 62000.0, "is_stablecoin": False}],
+            )
+            guest_db.add_paper_position(
+                coingecko_id="ethereum", symbol="ETH", name="Ethereum",
+                amount_usd=1500.0, quantity=0.5, entry_price=3000.0, entry_date="2026-01-10",
+            )
+
+            # 3. Rejestracja Profilu A z przeniesieniem sesji Gościa (WAL-safe snapshot -> bucket)
+            ok_reg, _, info_a = mgr1.register_profile("Piotr_Test", "SilneHaslo1!", migrate_from_db_path=guest_db_path)
+            self.assertTrue(ok_reg)
+            self.assertIsNotNone(info_a)
+            assert info_a is not None
+
+            # Duplikat loginu (case-insensitive) jest blokowany
+            ok_dup, _, _ = mgr1.register_profile("piotr_test", "InneHaslo99")
+            self.assertFalse(ok_dup)
+
+            # 4. Zapis dodatkowych danych przez DatabaseManager (auto-sync + batch_sync)
+            db_a = DatabaseManager(db_path=info_a.local_db_path)
+            with db_a.batch_sync():
+                db_a.save_setting("active_watchlist", ["bitcoin", "ethereum", "solana"])
+                db_a.add_paper_position(
+                    coingecko_id="solana", symbol="SOL", name="Solana",
+                    amount_usd=800.0, quantity=5.0, entry_price=160.0, entry_date="2026-02-01",
+                )
+
+            # 5. Profil B — pełna izolacja od Profilu A oraz limit max_profiles=2
+            ok_b, _, info_b = mgr1.register_profile("anna.inv", "HasloAnny22")
+            self.assertTrue(ok_b)
+            assert info_b is not None
+            db_b = DatabaseManager(db_path=info_b.local_db_path)
+            db_b.save_setting("active_watchlist", ["bitcoin"])
+
+            ok_c, err_c, _ = mgr1.register_profile("trzeci_user", "HasloTrzecie3")
+            self.assertFalse(ok_c)
+            self.assertIn("limit", err_c.lower())
+
+            # 6. Symulacja całkowitego restartu kontenera Cloud Run (nowy pusty work_dir_2!)
+            mgr2 = CloudProfileManager(store=store, work_dir=work_dir_2, max_profiles=2)
+            reset_profile_manager_for_tests(mgr2)
+
+            # Błędne hasło odrzucone
+            ok_wrong, _, _ = mgr2.authenticate_profile("piotr_test", "ZleHaslo")
+            self.assertFalse(ok_wrong)
+
+            # Poprawne logowanie odtwarza 100% bazy Profilu A z magazynu
+            ok_login_a, _, restored_a = mgr2.authenticate_profile("piotr_test", "SilneHaslo1!")
+            self.assertTrue(ok_login_a)
+            assert restored_a is not None
+            restored_db_a = DatabaseManager(db_path=restored_a.local_db_path)
+            self.assertEqual(restored_db_a.get_active_watchlist(), ["bitcoin", "ethereum", "solana"])
+            papers_a = restored_db_a.get_paper_positions()
+            self.assertEqual(len(papers_a), 2)
+            self.assertEqual({p["symbol"] for p in papers_a}, {"ETH", "SOL"})
+            saved_demo = restored_db_a.get_setting("custom_demo_holdings", [])
+            self.assertEqual(len(saved_demo), 1)
+            self.assertEqual(saved_demo[0]["symbol"], "BTC")
+
+            # Profil B nie widzi żadnych danych Profilu A
+            ok_login_b, _, restored_b = mgr2.authenticate_profile("anna.inv", "HasloAnny22")
+            self.assertTrue(ok_login_b)
+            assert restored_b is not None
+            restored_db_b = DatabaseManager(db_path=restored_b.local_db_path)
+            self.assertEqual(restored_db_b.get_active_watchlist(), ["bitcoin"])
+            self.assertEqual(restored_db_b.get_paper_positions(), [])
+
+            # 7. Zmiana hasła + eksport spójnej kopii .db
+            ok_ch, _ = mgr2.change_password("piotr_test", "SilneHaslo1!", "NoweHaslo99!")
+            self.assertTrue(ok_ch)
+            self.assertFalse(mgr2.authenticate_profile("piotr_test", "SilneHaslo1!")[0])
+            self.assertTrue(mgr2.authenticate_profile("piotr_test", "NoweHaslo99!")[0])
+            exported = mgr2.export_db_snapshot_bytes(restored_a.local_db_path)
+            self.assertIsNotNone(exported)
+            assert exported is not None
+            self.assertTrue(exported.startswith(b"SQLite format 3\x00"))
+        finally:
+            reset_profile_manager_for_tests(None)
+
 
 if __name__ == "__main__":
     unittest.main()

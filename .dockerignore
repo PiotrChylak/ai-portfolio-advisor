@@ -10,6 +10,7 @@ env/
 database/*.db
 database/*.db-wal
 database/*.db-shm
+database/profiles/
 *.sqlite
 *.sqlite3
 __pycache__/

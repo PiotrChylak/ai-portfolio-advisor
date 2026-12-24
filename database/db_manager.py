@@ -31,37 +31,78 @@ class DatabaseManager:
 
     def __init__(self, db_path: str = DB_PATH):
         self.db_path = db_path
+        self._sync_batch_depth = 0
+        self._sync_dirty = False
+        self._sync_enabled = True
         db_dir = os.path.dirname(os.path.abspath(db_path))
         if db_dir:
             os.makedirs(db_dir, exist_ok=True)
         self.init_db()
 
     @contextmanager
+    def batch_sync(self) -> Iterator[None]:
+        """
+        Grupuje serię zapisów (np. cały cykl analizy rynku) w pojedynczą, atomową
+        synchronizację pliku SQLite do Google Cloud Storage po zakończeniu bloku.
+        """
+        self._sync_batch_depth += 1
+        try:
+            yield
+        finally:
+            self._sync_batch_depth = max(0, self._sync_batch_depth - 1)
+            if self._sync_batch_depth == 0 and self._sync_dirty:
+                self._sync_dirty = False
+                self.flush_cloud_sync()
+
+    def flush_cloud_sync(self) -> bool:
+        """Wysyła spójny snapshot bazy do Google Cloud Storage, jeśli ta baza należy do zalogowanego profilu."""
+        try:
+            from database.cloud_profiles import sync_profile_db_if_bound
+
+            return bool(sync_profile_db_if_bound(self.db_path))
+        except Exception:
+            return False
+
+    @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path, timeout=20.0)
         conn.row_factory = sqlite3.Row
+        did_write = False
         try:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA foreign_keys=ON;")
+            changes_before = conn.total_changes
             yield conn
             conn.commit()
+            did_write = conn.total_changes > changes_before
         except Exception:
             conn.rollback()
             raise
         finally:
             conn.close()
 
+        if did_write and self._sync_enabled:
+            if self._sync_batch_depth > 0:
+                self._sync_dirty = True
+            else:
+                self.flush_cloud_sync()
+
     def init_db(self) -> None:
         schema_path = os.path.join(os.path.dirname(__file__), "schema.sql")
         with open(schema_path, "r", encoding="utf-8") as f:
             schema_sql = f.read()
-        with self._connect() as conn:
-            conn.executescript(schema_sql)
-            # Bezpieczna migracja kolumn OHLC w istniejącej bazie (zero utraty danych)
-            existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(price_history)").fetchall()}
-            for col in ("open", "high", "low"):
-                if col not in existing_cols:
-                    conn.execute(f"ALTER TABLE price_history ADD COLUMN {col} REAL DEFAULT NULL")
+        prev_sync = self._sync_enabled
+        self._sync_enabled = False
+        try:
+            with self._connect() as conn:
+                conn.executescript(schema_sql)
+                # Bezpieczna migracja kolumn OHLC w istniejącej bazie (zero utraty danych)
+                existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(price_history)").fetchall()}
+                for col in ("open", "high", "low"):
+                    if col not in existing_cols:
+                        conn.execute(f"ALTER TABLE price_history ADD COLUMN {col} REAL DEFAULT NULL")
+        finally:
+            self._sync_enabled = prev_sync
 
     # ------------------------------------------------------------------
     # Portfel (Wallet Snapshots & Holdings)
