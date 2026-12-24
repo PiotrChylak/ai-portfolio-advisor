@@ -20,3 +20,6 @@ orangeColor = "#B5730A"
 
 [browser]
 gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"

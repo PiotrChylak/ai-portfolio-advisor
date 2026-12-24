@@ -1762,9 +1762,18 @@ def inject_custom_css(active_segment: str = "overview", theme: str | None = None
             z-index: 999990 !important;
         }
         header[data-testid="stHeader"] button,
-        header[data-testid="stHeader"] a,
-        header[data-testid="stHeader"] [data-testid="stToolbar"] {
+        header[data-testid="stHeader"] a {
             pointer-events: auto !important;
+        }
+        /* Ukrycie paska narzędzi deweloperskich Streamlit (Deploy + menu ⋮) zarówno lokalnie, jak i na Cloud Run */
+        [data-testid="stToolbar"],
+        [data-testid="stToolbarActions"],
+        [data-testid="stAppDeployButton"],
+        [data-testid="stMainMenu"],
+        div[data-testid="stDecoration"] {
+            display: none !important;
+            visibility: hidden !important;
+            pointer-events: none !important;
         }
         button[data-testid="stExpandSidebarButton"],
         [data-testid="stExpandSidebarButton"] button {
@@ -1979,7 +1988,7 @@ def inject_custom_css(active_segment: str = "overview", theme: str | None = None
             align-items: center;
             justify-content: space-between;
             gap: 14px;
-            padding: 0 124px 0 60px;
+            padding: 0 226px 0 60px;
             background: linear-gradient(180deg, rgba(242, 240, 233, 0.92) 0%, rgba(235, 232, 223, 0.85) 100%);
             backdrop-filter: blur(14px) saturate(145%);
             -webkit-backdrop-filter: blur(14px) saturate(145%);
@@ -2140,11 +2149,89 @@ def inject_custom_css(active_segment: str = "overview", theme: str | None = None
             flex-shrink: 0;
         }
         @media (max-width: 820px) {
-            .app-topbar { padding: 0 96px 0 54px; }
+            .app-topbar { padding: 0 184px 0 54px; }
             .tb-sub, .tb-divider { display: none; }
             .tb-title { font-size: 0.92rem; }
             .tb-chip { padding: 3px 8px; font-size: 0.64rem; }
             .tb-chip-txt { max-width: 110px; }
+        }
+        /* Przycisk profilu (Zaloguj / Utwórz profil lub @login) osadzony w prawym górnym rogu paska */
+        div.st-key-topbar_profile_dock {
+            position: fixed !important;
+            top: 15px !important;
+            right: 16px !important;
+            z-index: 999995 !important;
+            width: auto !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            pointer-events: auto !important;
+        }
+        div.st-key-topbar_profile_dock > div[data-testid="stVerticalBlock"],
+        div.st-key-topbar_profile_dock [data-testid="stElementContainer"],
+        div.st-key-topbar_profile_dock .stButton,
+        div.st-key-topbar_profile_dock [data-testid="stTooltipHoverTarget"] {
+            width: auto !important;
+            min-width: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            gap: 0 !important;
+        }
+        div.st-key-topbar_profile_dock button {
+            height: 32px !important;
+            min-height: 32px !important;
+            padding: 0 13px !important;
+            border-radius: 999px !important;
+            font-family: var(--sw-mono) !important;
+            font-size: 0.70rem !important;
+            font-weight: 750 !important;
+            letter-spacing: 0.03em !important;
+            text-transform: uppercase !important;
+            white-space: nowrap !important;
+            max-width: 202px !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+            transition: transform 140ms ease, box-shadow 160ms ease, border-color 160ms ease !important;
+        }
+        div.st-key-topbar_profile_dock button[kind="primary"] {
+            background: linear-gradient(140deg, #23262B 0%, #343840 100%) !important;
+            color: #F5F4EE !important;
+            border: 1px solid rgba(194, 125, 14, 0.72) !important;
+            box-shadow: 0 3px 10px rgba(29, 31, 35, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+        }
+        div.st-key-topbar_profile_dock button[kind="primary"]:hover {
+            background: linear-gradient(140deg, #181A1E 0%, #2C3038 100%) !important;
+            border-color: #D48806 !important;
+            box-shadow: 0 5px 14px rgba(194, 125, 14, 0.24) !important;
+            transform: translateY(-1px) !important;
+        }
+        div.st-key-topbar_profile_dock button[kind="secondary"] {
+            background: rgba(249, 248, 242, 0.94) !important;
+            color: #1D1F23 !important;
+            border: 1px solid rgba(194, 125, 14, 0.55) !important;
+            box-shadow: 0 2px 8px rgba(29, 31, 35, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.80) !important;
+        }
+        div.st-key-topbar_profile_dock button[kind="secondary"]:hover {
+            background: #FFFFFF !important;
+            border-color: #C27D0E !important;
+            box-shadow: 0 4px 12px rgba(194, 125, 14, 0.18) !important;
+            transform: translateY(-1px) !important;
+        }
+        div.st-key-topbar_profile_dock button p {
+            font-size: 0.70rem !important;
+            font-weight: 750 !important;
+            line-height: 1 !important;
+            margin: 0 !important;
+        }
+        @media (max-width: 820px) {
+            div.st-key-topbar_profile_dock { top: 16px !important; right: 10px !important; }
+            div.st-key-topbar_profile_dock button {
+                height: 30px !important;
+                min-height: 30px !important;
+                padding: 0 10px !important;
+                font-size: 0.64rem !important;
+                max-width: 166px !important;
+            }
+            div.st-key-topbar_profile_dock button p { font-size: 0.64rem !important; }
         }
     """
     st.markdown(css_core + "\n" + """

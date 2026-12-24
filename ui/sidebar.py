@@ -8,9 +8,7 @@ import streamlit as st
 
 from config import (
     DEFAULT_WALLET_ADDRESS,
-    GCS_BUCKET_NAME,
     HISTORICAL_DAYS_DEFAULT,
-    IS_CLOUD_RUN,
     WEB3_NETWORKS,
     get_gemini_api_key,
 )
@@ -489,43 +487,6 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
         with sb_g2:
             if st.button("Praca mgr", icon=":material/school:", width="stretch", key="sb_open_thesis_guide", help="Przewodnik metodologiczny do pracy magisterskiej: teoria, badania ilościowe, UX/XAI/HITL i ograniczenia"):
                 open_thesis_guide_dialog()
-
-        st.markdown("---")
-        st.markdown("##### Profil użytkownika")
-        active_prof = st.session_state.get("active_profile")
-        prof_mgr = get_profile_manager()
-        if isinstance(active_prof, dict) and active_prof.get("profile_id"):
-            p_disp = str(active_prof.get("display_name") or active_prof.get("username") or "Profil")
-            p_sync = prof_mgr.get_sync_status(str(active_prof["profile_id"]))
-            p_ts = str(p_sync.get("last_sync_at") or active_prof.get("last_sync_at") or "")
-            p_ts_short = f" · {p_ts[11:16]} UTC" if len(p_ts) >= 16 else ""
-            backend_lbl = "Cloud Storage" if prof_mgr.is_gcs else "Profil lokalny"
-            st.caption(f"**@{p_disp}** · {backend_lbl}{p_ts_short}")
-            pc1, pc2 = st.columns(2)
-            with pc1:
-                if st.button("Konto", icon=":material/manage_accounts:", width="stretch", key="sb_open_profile_account"):
-                    open_profile_dialog(db)
-            with pc2:
-                if st.button("Wyloguj", icon=":material/logout:", width="stretch", key="sb_logout_profile"):
-                    prof_mgr.sync_db_path(db.db_path)
-                    st.session_state.pop("active_profile", None)
-                    _reset_session_for_profile_switch()
-                    st.rerun()
-        else:
-            if IS_CLOUD_RUN or bool(GCS_BUCKET_NAME):
-                st.caption("Aktywny: **Tryb Gość** (sesja tymczasowa). Zaloguj się, aby zachować portfel i historię.")
-                btn_lbl = "Zaloguj / Utwórz profil"
-            else:
-                st.caption("Aktywny: **Lokalna baza** (zapis trwały na dysku).")
-                btn_lbl = "Przełącz / utwórz profil"
-            if st.button(
-                btn_lbl,
-                icon=":material/account_circle:",
-                width="stretch",
-                key="sb_open_profile_login",
-                help="Utwórz lub wczytaj własny profil (Login + Hasło), aby trwale zapisywać portfel, Paper Trading, decyzje HITL i raporty.",
-            ):
-                open_profile_dialog(db)
 
         st.markdown("---")
         st.markdown("##### Portfele")

@@ -201,7 +201,7 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "intro": "Aplikacja pełni wyłącznie funkcję doradczą — nigdy nie składa automatycznych zleceń kupna ani sprzedaży.",
                 "bullets": [
                     ("Wyłącznie adresy publiczne", "Odczyt portfela korzysta jedynie z adresów publicznych i kluczy rozszerzonych watch-only. Klucze prywatne (xprv/yprv/zprv) są automatycznie blokowane."),
-                    ("Trwałe profile użytkowników i tryb Gość", "Możesz testować aplikację od razu w tymczasowym Trybie Gość albo w 15 sekund utworzyć własny profil (Login + Hasło w panelu bocznym), z automatycznym przeniesieniem dotychczasowego portfela. Dane każdego profilu są w pełni odizolowane i trwale synchronizowane (w chmurze w prywatnym Google Cloud Storage, lokalnie na dysku), a w oknie „Konto” możesz też pobrać kopię zapasową swojej bazy (.db)."),
+                    ("Trwałe profile użytkowników i tryb Gość", "Możesz testować aplikację od razu w tymczasowym Trybie Gość albo w 15 sekund utworzyć własny profil klikając „Zaloguj / Utwórz profil” w prawym górnym rogu ekranu, z automatycznym przeniesieniem dotychczasowego portfela. Dane każdego profilu są w pełni odizolowane i trwale synchronizowane (w chmurze w prywatnym Google Cloud Storage, lokalnie na dysku), a po kliknięciu swojego loginu w prawym górnym rogu możesz też pobrać kopię zapasową bazy (.db)."),
                     ("Obiektywny sygnał rynkowy", "Średnia cena zakupu służy wyłącznie do liczenia PnL, alertów Stop-Loss / Take-Profit i ostrzeżeń przed efektem dyspozycji — nigdy nie zniekształca obiektywnej oceny rynku."),
                 ],
             },

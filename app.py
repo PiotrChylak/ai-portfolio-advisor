@@ -22,7 +22,7 @@ from ui.ai_summary_box import (
     open_active_page_ai_summary_dialog,
 )
 from ui.chat_widget import open_ai_chat_dialog
-from ui.sidebar import render_sidebar
+from ui.sidebar import open_profile_dialog, render_sidebar
 from ui.styles import APP_SEGMENTS, inject_custom_css, render_html_safe, svg_icon
 from ui.top_tickers import render_top_tickers
 from ui.view_architecture_flow import render_architecture_flow_tab
@@ -156,19 +156,6 @@ def main() -> None:
     # Przypięty, zablurowany górny pasek szklany z minimalistycznym logo, tytułem i statusami
     mode_badge = "Portfel Demo" if (not cycle or cycle.wallet_mode == "DEMO") else f"{cycle.wallet_mode} · tylko odczyt"
     active_prof = st.session_state.get("active_profile")
-    profile_chip = ""
-    if isinstance(active_prof, dict) and active_prof.get("profile_id"):
-        p_name = str(active_prof.get("display_name") or active_prof.get("username") or "Profil")
-        p_store = "Google Cloud Storage" if active_prof.get("storage_backend") == "gcs" else "Zapis lokalny"
-        profile_chip = (
-            f'<span class="tb-chip" title="{html.escape(f"Trwały profil @{p_name} ({p_store})")}">'
-            f'{svg_icon("user")}<span class="tb-chip-txt">@{html.escape(p_name)}</span></span>'
-        )
-    elif IS_CLOUD_RUN or bool(GCS_BUCKET_NAME):
-        profile_chip = (
-            '<span class="tb-chip" title="Tryb Gość (sesja tymczasowa) — zaloguj się w panelu bocznym, aby trwale zapisywać portfel i historię">'
-            f'{svg_icon("user")}<span class="tb-chip-txt">Gość</span></span>'
-        )
     unread_count = int(collect_active_alerts(db, cycle)["total_count"])
     alert_chip = (
         f'<span class="tb-chip alert"><span class="tb-dot-red"></span>Alerty: {unread_count}</span>'
@@ -187,12 +174,39 @@ def main() -> None:
         '</div>'
         '</div>'
         '<div class="tb-right">'
-        f'{profile_chip}'
         f'<span class="tb-chip" title="{html.escape(mode_badge)}">{svg_icon("lock")}<span class="tb-chip-txt">{html.escape(mode_badge)}</span></span>'
         f'{alert_chip}'
         '</div>'
         '</div>'
     )
+
+    # Przycisk profilu (Zaloguj / Utwórz profil lub aktywne @konto) przypięty w prawym górnym rogu paska
+    with st.container(key="topbar_profile_dock"):
+        if isinstance(active_prof, dict) and active_prof.get("profile_id"):
+            p_name = str(active_prof.get("display_name") or active_prof.get("username") or "Profil")
+            p_store = "Google Cloud Storage" if active_prof.get("storage_backend") == "gcs" else "Zapis lokalny"
+            if st.button(
+                f"@{p_name}",
+                icon=":material/manage_accounts:",
+                type="secondary",
+                key="topbar_profile_btn",
+                help=f"Trwały profil @{p_name} ({p_store}). Kliknij, aby zsynchronizować, zmienić hasło, pobrać kopię bazy lub wylogować.",
+            ):
+                open_profile_dialog(db)
+        else:
+            prof_help = (
+                "Tryb Gość (sesja tymczasowa). Zaloguj się lub utwórz trwały profil w Google Cloud Storage, aby zachować portfel, Symulator i historię HITL."
+                if (IS_CLOUD_RUN or bool(GCS_BUCKET_NAME))
+                else "Zaloguj się lub utwórz własny profil, aby rozdzielić portfele i zapisywać kopie bazy."
+            )
+            if st.button(
+                "Zaloguj / Utwórz profil",
+                icon=":material/account_circle:",
+                type="primary",
+                key="topbar_profile_btn",
+                help=prof_help,
+            ):
+                open_profile_dialog(db)
 
     # Górne samoprzewijalne paski informacyjne (można je też ukryć w Ustawieniach zaawansowanych)
     if params.get("show_top_tickers", True):
