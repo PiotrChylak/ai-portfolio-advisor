@@ -51,6 +51,7 @@ flowchart TD
 | `Dockerfile` | Lekki obraz produkcyjny `python:3.12-slim` (~335 MB), bez roota (`appuser`), instalujący `requirements-cloud.txt`, konfigurujący katalogi `/tmp/ai_advisor_sessions` i `/tmp/ai_advisor_profiles` oraz dynamiczny `${PORT:-8080}`. |
 | `requirements-cloud.txt` | Zoptymalizowane zależności pod Cloud Run (bez ciężkiego `torch`/`transformers`, z `google-cloud-storage>=2.18.0`). |
 | `requirements.txt` | Pełny zestaw lokalny (w tym `torch`, `transformers`, `schedule` dla lokalnych badań z `ProsusAI/finbert` i workera). |
+| `.streamlit/config.toml` | Konfiguracja UI Streamlit: jasna paleta Swiss Soft, `[browser] gatherUsageStats = false` oraz `[client] toolbarMode = "minimal"` ukrywający deweloperski pasek `Deploy` na produkcji. |
 | `.dockerignore` / `.gitignore` | Blokują pakowanie i wypychanie `.env`, `.venv/`, baz `database/*.db*`, `database/profiles/`, `.pdf` i `.docx`. |
 
 ### `core/` — Kontrakty danych i interfejsy rozszerzalności
@@ -104,7 +105,7 @@ flowchart TD
 | Plik | Moduł w aplikacji / odpowiedzialność |
 |---|---|
 | `ui/styles.py` | System wizualny (jasna paleta + akcenty złota/zieleni/czerwieni, pływająca kapsuła Liquid Glass, karty KPI, responsywne tabele, centralny słownik pojęć, `SVG_ICONS` odporne na DOMPurify). |
-| `ui/sidebar.py` | Panel sterowania: odświeżanie rynku, **Profil użytkownika** (Login/Rejestracja z migracją Gościa / Konto / Kopia `.db` / Zmiana hasła / Wyloguj), kreator portfela demo z automatycznym uśrednianiem DCA, menedżer portfeli Multi-Chain, ustawienia zaawansowane NLP/LLM i licznik zużycia API Gemini. |
+| `ui/sidebar.py` | Panel sterowania (wysuwany przyciskiem `»` w lewym górnym rogu): odświeżanie rynku, kreator portfela demo z automatycznym uśrednianiem DCA, menedżer portfeli Multi-Chain, ustawienia zaawansowane NLP/LLM i licznik zużycia API Gemini. Definiuje także okno dialogowe `open_profile_dialog()` (logowanie, rejestracja z migracją Gościa, ręczna synchronizacja, kopia `.db`, zmiana hasła, wylogowanie) otwierane z prawego górnego rogu górnego paska. |
 | `ui/top_tickers.py` | Górne samoprzewijalne paski: **Okazje Rynkowe**, **Śledzone · Ruchy 24h** oraz zdeduplikowane **Top Newsy**. |
 | `ui/ai_summary_box.py` | Rejestr kontekstów i pływające okno dialogowe **Streszczenie AI** przypisane dynamicznie do aktualnie oglądanej zakładki. |
 | `ui/chat_widget.py` | Globalne okno dialogowe **Zapytaj Agenta AI** z pełnym kontekstem portfela, ryzyka i rekomendacji. |

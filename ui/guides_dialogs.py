@@ -119,7 +119,8 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "title": "Wybierz portfel w panelu bocznym",
                 "intro": "Aplikacja uruchamia się na gotowym Portfelu Demo, ale w każdej chwili możesz pracować na własnych danych:",
                 "bullets": [
-                    ("Własny portfel demo", "W panelu bocznym w sekcji „Portfele” kliknij „Stwórz / edytuj portfel demo” — dodaj posiadane aktywa, ich ilości oraz średnie ceny zakupu. Kolejne transze tego samego aktywa zostaną automatycznie uśrednione."),
+                    ("Trwały profil lub Tryb Gość", "Możesz testować aplikację natychmiast bez rejestracji albo kliknąć „Zaloguj / Utwórz profil” w prawym górnym rogu ekranu, aby zapisać swój portfel, Symulator, decyzje HITL i raporty na stałe (z opcją automatycznego przeniesienia aktualnej sesji Gościa)."),
+                    ("Własny portfel demo", "W panelu bocznym (wysuwanym ikoną » w lewym górnym rogu) w sekcji „Portfele” kliknij „Stwórz / edytuj portfel demo” — dodaj posiadane aktywa, ich ilości oraz średnie ceny zakupu. Kolejne transze tego samego aktywa zostaną automatycznie uśrednione."),
                     ("Własne portfele publiczne", "Przełącz źródło na „Własne portfele” i wklej publiczne adresy Ethereum, Arbitrum, Polygon, Solana lub klucze publiczne Bitcoin xpub/ypub/zpub. System sam rozpozna sieci i zsumuje salda."),
                 ],
                 "tip": "Nigdy nie podawaj kluczy prywatnych ani fraz seed — aplikacja działa wyłącznie w trybie odczytu.",
@@ -270,7 +271,7 @@ def get_thesis_guide_content() -> dict[str, list[dict[str, Any]]]:
                     ("Przepływ informacji między modelami", "5 etapów (zrzut/schemat z zakładki „Działanie Systemu”): źródła danych → 3 niezależne modele → Matryca Decyzyjna i Blokada Ochronna → warstwa wyjaśniająca Gemini AI → nadzór człowieka HITL."),
                     ("Matryca Decyzyjna i Blokada Ochronna", "Formalny zapis wzoru na wynik łączny oraz reguł: Silne Potwierdzenie, Blokada Ochronna (Protective Override) i Rotacja do Safe Haven (konfigurowalnych w osobnym module „Reguły decyzji”)."),
                     ("Separacja Portfela od Skanera Okazji", "Wyjaśnij, dlaczego ocena posiadanej pozycji (ochrona kapitału, ryzyko portfela, SL/TP) jest oddzielona od oceny punktu wejścia nowego kapitału („Okazje” + filtr Spadającego Noża)."),
-                    ("Bezpieczeństwo, chmura i optymalizacja FinOps", "Tryb Read-Only (blokada kluczy prywatnych HD), sekrety w Secret Manager (Google Cloud Run), izolacja baz SQLite per sesja użytkownika, współdzielony cache TTL (45 min / 7 dni) z limitami `maxOutputTokens` i strażnikiem budżetu API oraz odporny mirror danych rynkowych."),
+                    ("Bezpieczeństwo, chmura i optymalizacja FinOps", "Tryb Read-Only (blokada kluczy prywatnych HD), sekrety w Secret Manager (Google Cloud Run), trwałe i odizolowane profile użytkowników w Google Cloud Storage (`PBKDF2-HMAC-SHA256`, atomowe snapshoty WAL-safe `sqlite3.backup()`), współdzielony trwały cache AI/SMTP z limitami `maxOutputTokens` i strażnikiem budżetu API, czysty interfejs produkcyjny (`toolbarMode = minimal`) oraz odporny mirror danych rynkowych (`data-api.binance.vision`)."),
                 ],
             },
             {
@@ -349,10 +350,10 @@ def get_thesis_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "intro": "System działa w modelu Human-in-the-Loop — warto zbadać, jak użytkownik reaguje na wyjaśnienia AI:",
                 "bullets": [
                     ("Test porównawczy A/B wyjaśnień", "Sprawdź, czy użytkownicy lepiej rozumieją decyzję i oceniają ją jako bardziej wiarygodną, gdy widzą 4-punktowe uzasadnienie, kontekstowe „Streszczenie AI” i animację „Działanie Systemu”, w porównaniu do samej etykiety „KUP / SPRZEDAJ”."),
-                    ("Wskaźnik zgodności HITL i krytyczność (Automation Bias)", "Przeanalizuj w zakładce „Audyt decyzji HITL” odsetek decyzji zatwierdzonych vs odrzuconych oraz sprawdź, czy badani potrafią świadomie odrzucić sygnał lub skorygować go po sprawdzeniu warunku „Co zmieni decyzję” (ochrona przed bezkrytycznym poleganiem na AI)."),
+                    ("Wskaźnik zgodności HITL i badanie podłużne (longitudinalne)", "Dzięki trwałym profilom użytkowników w Google Cloud Storage możesz przeprowadzić 2–4-tygodniowy pilotaż na grupie ~10 testerów i przeanalizować (za ich zgodą, anonimowo) realne logi decyzji HITL (odsetek zatwierdzeń vs odrzuceń, reakcje na Blokadę Ochronną, ochronę przed automation bias) oraz wyniki Paper Tradingu."),
                     ("Ocena czytelności raportu mobilnego", "Poproś uczestników o przeczytanie raportu e-mail na telefonie w 30 sekund i sprawdź, ile kluczowych informacji (decyzja, ryzyko, główny news, plan działania) potrafią odtworzyć."),
                 ],
-                "tip": "Udostępnienie aplikacji na hostingu w trybie Zero-Config (z Twoimi kluczami w Secrets) pozwala rozesłać link badanym, aby sami wykonali scenariusz testowy i wypełnili ankietę SUS/XAI!",
+                "tip": "Wdrożenie na Google Cloud Run + Cloud Storage w trybie Zero-Config (z Twoimi kluczami w Secret Manager i trwałymi profilami) pozwala rozesłać jeden link ~10 testerom oraz promotorowi bez żadnej konfiguracji po ich stronie.",
             },
         ],
         "5. Ograniczenia i dyskusja": [
