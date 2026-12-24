@@ -45,25 +45,25 @@ def _format_inline_html(text: str) -> str:
     escaped = html_lib.escape(str(text))
     escaped = re.sub(
         r"`([^`]+)`",
-        r"<code style='background:#EFEFEA;color:#0A0A0A;border:1px solid #D4D4CC;padding:0 4px;font-family:JetBrains Mono,Consolas,monospace;font-size:0.82em;'>\1</code>",
+        r"<code style='background:var(--sw-surface-alt);color:var(--sw-ink);border:1px solid var(--sw-hair);padding:0 4px;border-radius:4px;font-family:JetBrains Mono,Consolas,monospace;font-size:0.82em;'>\1</code>",
         escaped,
     )
-    escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong style='color:#0A0A0A;'>\1</strong>", escaped)
+    escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong style='color:var(--sw-ink);'>\1</strong>", escaped)
     return escaped
 
 
 def _render_guide_cards_html(cards: list[dict[str, Any]]) -> str:
-    """Renderuje listę czytelnych kart w stylistyce Swiss Soft."""
+    """Renderuje listę czytelnych kart w stylistyce Swiss Soft (Light & Dark Glass)."""
     blocks: list[str] = []
     accent_map = {
-        "dark": "#111111",
-        "gold": "#D48806",
-        "green": "#0A7A3E",
-        "red": "#C41230",
+        "dark": "var(--sw-ink)",
+        "gold": "var(--sw-gold)",
+        "green": "var(--sw-green)",
+        "red": "var(--sw-red)",
         "blue": "#0E7490",
     }
     for c in cards:
-        accent = accent_map.get(str(c.get("accent", "dark")), "#111111")
+        accent = accent_map.get(str(c.get("accent", "dark")), "var(--sw-ink)")
         tag = html_lib.escape(str(c.get("tag", "")))
         title = html_lib.escape(str(c.get("title", "")))
         intro = _format_inline_html(str(c.get("intro", ""))) if c.get("intro") else ""
@@ -77,32 +77,31 @@ def _render_guide_cards_html(cards: list[dict[str, Any]]) -> str:
                 if isinstance(item, tuple) and len(item) == 2:
                     k_lbl, desc = item
                     lis.append(
-                        f"<li style='margin:4px 0;line-height:1.5;color:#18181B;'>"
-                        f"<strong style='color:#0A0A0A;'>{html_lib.escape(str(k_lbl))}:</strong> "
+                        f"<li style='margin:4px 0;line-height:1.5;color:var(--sw-body);'>"
+                        f"<strong style='color:var(--sw-ink);'>{html_lib.escape(str(k_lbl))}:</strong> "
                         f"{_format_inline_html(str(desc))}</li>"
                     )
                 else:
                     lis.append(
-                        f"<li style='margin:4px 0;line-height:1.5;color:#18181B;'>{_format_inline_html(str(item))}</li>"
+                        f"<li style='margin:4px 0;line-height:1.5;color:var(--sw-body);'>{_format_inline_html(str(item))}</li>"
                     )
             bullets_html = f"<ul style='margin:7px 0 4px 0;padding-left:18px;font-size:0.86rem;'>{''.join(lis)}</ul>"
 
         tip_html = (
-            f"<div style='margin-top:8px;padding-top:7px;border-top:1px dashed #D4D4CC;font-size:0.81rem;color:#3F3F46;line-height:1.48;'>"
-            f"<strong style='color:#0A0A0A;'>Wskazówka:</strong> {_format_inline_html(tip)}</div>"
+            f"<div style='margin-top:8px;padding-top:7px;border-top:1px dashed var(--sw-hair-strong);font-size:0.81rem;color:var(--sw-muted);line-height:1.48;'>"
+            f"<strong style='color:var(--sw-ink);'>Wskazówka:</strong> {_format_inline_html(tip)}</div>"
             if tip
             else ""
         )
 
         blocks.append(
-            f"<div style='background:#FFFFFF;border:1px solid #C9C9C2;border-left:5px solid {accent};"
-            f"padding:12px 15px;margin-bottom:10px;'>"
+            f"<div style='background:var(--sw-surface);backdrop-filter:blur(14px);border:1px solid var(--sw-hair);border-left:5px solid {accent};border-radius:12px;"
+            f"box-shadow:var(--sw-glass-shadow);padding:12px 15px;margin-bottom:10px;'>"
             f"<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;'>"
-            f"<span style='background:#111111;color:#FFFFFF;border-left:3px solid #D48806;font-family:JetBrains Mono,Consolas,monospace;"
-            f"font-size:0.68rem;font-weight:800;padding:2px 7px;text-transform:uppercase;letter-spacing:0.05em;'>{tag}</span>"
-            f"<span style='font-size:0.95rem;font-weight:850;color:#0A0A0A;'>{title}</span>"
+            f"<span class='gloss-tag'>{tag}</span>"
+            f"<span style='font-size:0.95rem;font-weight:850;color:var(--sw-ink);'>{title}</span>"
             f"</div>"
-            f"{f'<div style=\"font-size:0.87rem;line-height:1.52;color:#18181B;\">{intro}</div>' if intro else ''}"
+            f"{f'<div style=\"font-size:0.87rem;line-height:1.52;color:var(--sw-body);\">{intro}</div>' if intro else ''}"
             f"{bullets_html}"
             f"{tip_html}"
             f"</div>"
@@ -120,7 +119,7 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "title": "Wybierz portfel w panelu bocznym",
                 "intro": "Aplikacja uruchamia się na gotowym Portfelu Demo, ale w każdej chwili możesz pracować na własnych danych:",
                 "bullets": [
-                    ("Własny portfel demo", "W „Ustawieniach zaawansowanych” otwórz „Stwórz / edytuj portfel demo” — dodaj posiadane aktywa, ich ilości oraz średnie ceny zakupu. Kolejne transze tego samego aktywa zostaną automatycznie uśrednione."),
+                    ("Własny portfel demo", "W panelu bocznym w sekcji „Portfele” kliknij „Stwórz / edytuj portfel demo” — dodaj posiadane aktywa, ich ilości oraz średnie ceny zakupu. Kolejne transze tego samego aktywa zostaną automatycznie uśrednione."),
                     ("Własne portfele publiczne", "Przełącz źródło na „Własne portfele” i wklej publiczne adresy Ethereum, Arbitrum, Polygon, Solana lub klucze publiczne Bitcoin xpub/ypub/zpub. System sam rozpozna sieci i zsumuje salda."),
                 ],
                 "tip": "Nigdy nie podawaj kluczy prywatnych ani fraz seed — aplikacja działa wyłącznie w trybie odczytu.",
@@ -128,11 +127,12 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
             {
                 "tag": "KROK 2",
                 "accent": "dark",
-                "title": "Odśwież analizę rynku i korzystaj ze Streszczenia AI",
-                "intro": "Przycisk „Odśwież analizę rynku” pobiera aktualne ceny, wiadomości z portali i mediów społecznościowych oraz barometry makro, a następnie przelicza rekomendacje.",
+                "title": "Nawiguj paskiem modułów i korzystaj ze Streszczenia AI",
+                "intro": "Po lewej stronie ekranu znajduje się pływający pasek modułów (po najechaniu rozwija pełne nazwy od najważniejszych narzędzi dziennych po konfigurację i raporty), a w prawym dolnym rogu — dwa stałe przyciski AI:",
                 "bullets": [
-                    ("Streszczenie AI w każdej zakładce", "W każdej głównej sekcji znajdziesz dyskretny pasek „Streszczenie AI” — jedno kliknięcie tłumaczy tabele i wykresy na 3–4 krótkie wnioski po polsku."),
-                    ("Wybór silnika analizy", "W „Ustawieniach zaawansowanych” możesz przełączyć sposób oceny wiadomości między trybem automatycznym, hybrydą FinBERT + Gemini oraz szybkimi modelami lokalnymi."),
+                    ("Streszczenie AI (prawy dolny róg)", "Zawsze powiązane z aktualnie przeglądaną zakładką — jedno kliknięcie wyświetla zakres analizowanych danych i tłumaczy bieżące tabele lub wykresy na 3–4 krótkie punkty po polsku."),
+                    ("Zapytaj Agenta AI", "Globalny czat otwierany w lekkim oknie nad dowolną stroną, mający dostęp do bieżących danych portfela, ryzyka i rekomendacji."),
+                    ("Odświeżanie i wybór silnika NLP", "Przycisk „Odśwież analizę rynku” w panelu bocznym pobiera najnowsze notowania i newsy; w „Ustawieniach zaawansowanych” możesz przełączyć tryb NLP (Automatyczny, FinBERT + Gemini, Gemini, Leksykon)."),
                 ],
             },
             {
@@ -169,52 +169,40 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
         ],
         "Mapa zakładek": [
             {
-                "tag": "PORTFEL",
+                "tag": "PORTFEL · OKAZJE",
                 "accent": "dark",
-                "title": "Portfel — wycena, ryzyko, alerty i decyzje",
-                "intro": "Bieżąca wartość i struktura aktywów, średnie ceny zakupu i PnL, miary ryzyka VaR/CVaR/HHI, macierz korelacji, Symulator sprzedaży oraz karty rekomendacji z ręcznym zatwierdzaniem.",
+                "title": "1–2. Portfel oraz Okazje — codzienne centrum decyzji",
+                "intro": "„Portfel” prezentuje wycenę, średnie ceny zakupu i PnL, ryzyko VaR/CVaR/HHI, alokację, korelacje, Symulator sprzedaży oraz rekomendacje HITL. „Okazje” skanują płynne kryptowaluty z całego rynku w separacji od portfela (wyprzedania, wybicia, filtr Spadającego Noża).",
             },
             {
-                "tag": "OKAZJE I ŚLEDZONE",
+                "tag": "NEWSY · WYKRES · ŚLEDZONE",
                 "accent": "green",
-                "title": "Okazje oraz Śledzone — przegląd całego rynku",
-                "intro": "„Okazje” wyszukują potencjalne punkty wejścia dla nowego kapitału na całym rynku wraz z mapą Z-Score. „Śledzone” pozwala wyszukiwać i dodawać własne kryptowaluty do stałego monitoringu.",
+                "title": "3–5. Newsy i Makro, Wykres oraz Śledzone",
+                "intro": "„Newsy i Makro” rozdziela portale informacyjne, media społecznościowe (Bluesky, Mastodon, Reddit, X) oraz barometry GPR i Fear & Greed. „Wykres” pokazuje świece OHLC, SMA/EMA, RSI, MACD i znaczniki newsów. „Śledzone” pozwala wyszukiwać i dodawać dowolne aktywa do monitoringu.",
             },
             {
-                "tag": "SYMULATOR I WYKRES",
+                "tag": "BACKTEST · SYMULATOR · EVENT STUDY",
                 "accent": "blue",
-                "title": "Symulator zakupów oraz Wykres techniczny",
-                "intro": "„Symulator” testuje wirtualne zakupy w czasie rzeczywistym i wstecz z opcją reinwestycji wg AI. „Wykres” pokazuje świece OHLC, średnie SMA, RSI, MACD, wskaźniki rozszerzone oraz kluczowe znaczniki wiadomości.",
+                "title": "6–8. Backtest, Symulator oraz Event Study",
+                "intro": "„Backtest” porównuje skuteczność Agenta AI z Buy & Hold, samą techniką, portfelem MPT i indeksem S&P 500 oraz zestawia modele NLP. „Symulator” testuje wirtualne zakupy z opcją reinwestycji. „Event Study” przeprowadza estymację OLS, weryfikację 5 założeń przed testem t-Studenta oraz testy odporne BMP i Wilcoxona.",
             },
             {
-                "tag": "EVENT STUDY",
-                "accent": "blue",
-                "title": "Event Study — analiza statystyczna wpływu zdarzeń",
-                "intro": "Dedykowana zakładka badawcza z estymacją OLS, kontrolą 5 założeń przed testem t-Studenta, testami odpornymi BMP i Wilcoxona oraz eksportem tabel do CSV.",
-            },
-            {
-                "tag": "NEWSY I BACKTEST",
+                "tag": "DZIAŁANIE · REGUŁY · RAPORTY",
                 "accent": "gold",
-                "title": "Newsy i Makro oraz Backtest",
-                "intro": "„Newsy i Makro” rozdziela portale informacyjne, media społecznościowe oraz wskaźniki GPR i Fear & Greed. „Backtest” porównuje skuteczność Agenta AI z Buy & Hold, samą techniką, portfelem MPT i indeksem S&P 500 oraz zestawia modele NLP.",
-            },
-            {
-                "tag": "RAPORTY I JAK DZIAŁA AI?",
-                "accent": "red",
-                "title": "Raporty, reguły decyzji i animacja działania AI",
-                "intro": "„Raporty” obsługują wysyłkę podsumowań e-mail, własne wagi decyzji i dziennik zatwierdzeń. Zakładka „Jak działa AI?” wyjaśnia na animowanym schemacie i na żywych danych, jak współpracują wszystkie modele.",
+                "title": "9–11. Działanie Systemu, Reguły decyzji oraz Raporty",
+                "intro": "„Działanie Systemu” obrazowo (animowany schemat + podgląd na żywych danych) tłumaczy współpracę modeli. „Reguły decyzji” służą do strojenia wag Matrycy, progów KUP/SPRZEDAJ, Blokady Ochronnej i limitów alertów. „Raporty” umożliwiają generowanie, podgląd i wysyłkę e-mail oraz audyt decyzji HITL.",
             },
         ],
         "Bezpieczeństwo i nadzór": [
             {
                 "tag": "TYLKO ODCZYT",
                 "accent": "green",
-                "title": "Brak dostępu do środków i pełna kontrola użytkownika",
+                "title": "Brak dostępu do środków, prywatność sesji i pełna kontrola",
                 "intro": "Aplikacja pełni wyłącznie funkcję doradczą — nigdy nie składa automatycznych zleceń kupna ani sprzedaży.",
                 "bullets": [
-                    ("Wyłącznie adresy publiczne", "Odczyt portfela korzysta jedynie z adresów publicznych i kluczy rozszerzonych watch-only. Klucze prywatne są automatycznie blokowane."),
-                    ("Obiektywny sygnał rynkowy", "Twoja średnia cena zakupu służy wyłącznie do liczenia PnL, alertów Stop-Loss / Take-Profit i ostrzeżeń przed efektem dyspozycji — nigdy nie zniekształca obiektywnej oceny rynku."),
-                    ("Pełna przejrzystość decyzji", "Każda rekomendacja prezentuje wkład analizy technicznej, sentymentu wiadomości, uzasadnienie po polsku oraz warunek zmiany decyzji."),
+                    ("Wyłącznie adresy publiczne", "Odczyt portfela korzysta jedynie z adresów publicznych i kluczy rozszerzonych watch-only. Klucze prywatne (xprv/yprv/zprv) są automatycznie blokowane."),
+                    ("Izolacja danych w chmurze", "W wersji udostępnianej przez przeglądarkę każda sesja otrzymuje własną, odizolowaną przestrzeń roboczą — Twój adres e-mail, wpisane portfele i decyzje HITL są niewidoczne dla innych użytkowników."),
+                    ("Obiektywny sygnał rynkowy", "Średnia cena zakupu służy wyłącznie do liczenia PnL, alertów Stop-Loss / Take-Profit i ostrzeżeń przed efektem dyspozycji — nigdy nie zniekształca obiektywnej oceny rynku."),
                 ],
             },
         ],
@@ -279,10 +267,10 @@ def get_thesis_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "title": "Jakie mechanizmy aplikacji warto szczegółowo opisać",
                 "intro": "Powiąż każdy komponent implementacji z teorią z rozdziałów 1–2:",
                 "bullets": [
-                    ("Przepływ informacji między modelami", "5 etapów (zrzut/schemat z zakładki „Jak działa AI?”): źródła danych → 3 niezależne modele → Matryca Decyzyjna i Blokada Ochronna → warstwa wyjaśniająca Gemini AI → nadzór człowieka HITL."),
-                    ("Matryca Decyzyjna i Blokada Ochronna", "Formalny zapis wzoru na wynik łączny oraz reguł: Silne Potwierdzenie, Blokada Ochronna (Protective Override) i Rotacja do Safe Haven."),
+                    ("Przepływ informacji między modelami", "5 etapów (zrzut/schemat z zakładki „Działanie Systemu”): źródła danych → 3 niezależne modele → Matryca Decyzyjna i Blokada Ochronna → warstwa wyjaśniająca Gemini AI → nadzór człowieka HITL."),
+                    ("Matryca Decyzyjna i Blokada Ochronna", "Formalny zapis wzoru na wynik łączny oraz reguł: Silne Potwierdzenie, Blokada Ochronna (Protective Override) i Rotacja do Safe Haven (konfigurowalnych w osobnym module „Reguły decyzji”)."),
                     ("Separacja Portfela od Skanera Okazji", "Wyjaśnij, dlaczego ocena posiadanej pozycji (ochrona kapitału, ryzyko portfela, SL/TP) jest oddzielona od oceny punktu wejścia nowego kapitału („Okazje” + filtr Spadającego Noża)."),
-                    ("Bezpieczeństwo i jakość danych", "Tryb Read-Only (blokada kluczy prywatnych HD), sekrety wyłącznie po stronie serwera (brak kluczy w kodzie), buforowanie SQLite WAL, mechanizmy fallback oraz brak look-ahead bias."),
+                    ("Bezpieczeństwo, chmura i optymalizacja FinOps", "Tryb Read-Only (blokada kluczy prywatnych HD), sekrety w Secret Manager (Google Cloud Run), izolacja baz SQLite per sesja użytkownika, współdzielony cache TTL (45 min / 7 dni) z limitami `maxOutputTokens` i strażnikiem budżetu API oraz odporny mirror danych rynkowych."),
                 ],
             },
             {
@@ -306,14 +294,14 @@ def get_thesis_guide_content() -> dict[str, list[dict[str, Any]]]:
                     ("Benchmarki i badanie ablacyjne", "Zestaw Hybrydowego Agenta AI (Technika + NLP + GPR) z: (1) pasywnym Buy & Hold, (2) samą Analizą Techniczną (izoluje wpływ modułu NLP+GPR), (3) portfelem MPT oraz (4) benchmarkiem tradycyjnym S&P 500."),
                     ("Koszty i miary skorygowane o ryzyko", "Uwzględnij prowizje i poślizg (bps) oraz raportuj łącznie: zwrot całkowity, CAGR, Max Drawdown, Sharpe, Sortino, Calmar, Information Ratio i CAPM (Beta, Treynor, Alfa)."),
                     ("Walidacja OOS, Walk-Forward i Stress-Test", "Sprawdź powtarzalność w oknie Out-of-Sample, w walidacji kroczącej Walk-Forward (różne fazy rynku) oraz szybkość reakcji Blokady Ochronnej w Stress-Teście krachu."),
-                    ("Analiza wrażliwości parametrów", "Sprawdź w „Raportach → Reguły Matrycy”, jak zmiana wag (Technika / NLP / F&G) lub progów blokady wpływa na Sharpe'a, Max Drawdown i liczbę transakcji — czy przewaga jest stabilna, czy zależy od jednego ustawienia."),
+                    ("Analiza wrażliwości parametrów", "Sprawdź w module „Reguły decyzji”, jak zmiana wag (Technika / NLP / F&G) lub progów blokady wpływa na Sharpe'a, Max Drawdown i liczbę transakcji — czy przewaga jest stabilna, czy zależy od jednego ustawienia."),
                 ],
             },
             {
                 "tag": "BADANIE 2 · EVENT STUDY",
                 "accent": "blue",
                 "title": "Ekonometryczny Event Study — weryfikacja 5 założeń przed testem t-Studenta",
-                "intro": "Kluczowy standard metodologiczny w zakładce „Wykres → Event Study”:",
+                "intro": "Kluczowy standard metodologiczny w dedykowanej zakładce „Event Study”:",
                 "bullets": [
                     ("Dobór modelu i okien", "Porównaj Model Rynkowy OLS (z dobranym benchmarkiem, np. BTC dla altcoinów lub S&P 500 dla BTC) z Modelem Stałej Średniej oraz zbadaj wrażliwość wyników na szerokość okna zdarzenia [t₁, t₂] i estymacji L₁."),
                     ("Obowiązkowa checklista 5 założeń", "Sprawdź i opisz przed testem t: (1) normalność CAR (Shapiro-Francia, Jarque-Bera), (2) skośność i kurtozę nadwyżkową, (3) warunki OLS Gauss-Markova (Durbin-Watson, Ramsey RESET, R²), (4) heteroskedastyczność (Breusch-Pagan, White + odporne błędy HC3) oraz (5) obserwacje odstające (IQR, |Z|>3, dystans Cooka + wrażliwość CAAR bez outlierów)."),
@@ -360,7 +348,7 @@ def get_thesis_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "title": "Ewaluacja wyjaśnialności (XAI), zaufania i odporności na automation bias",
                 "intro": "System działa w modelu Human-in-the-Loop — warto zbadać, jak użytkownik reaguje na wyjaśnienia AI:",
                 "bullets": [
-                    ("Test porównawczy A/B wyjaśnień", "Sprawdź, czy użytkownicy lepiej rozumieją decyzję i oceniają ją jako bardziej wiarygodną, gdy widzą 4-punktowe uzasadnienie + animację „Jak działa AI?”, w porównaniu do samej etykiety „KUP / SPRZEDAJ”."),
+                    ("Test porównawczy A/B wyjaśnień", "Sprawdź, czy użytkownicy lepiej rozumieją decyzję i oceniają ją jako bardziej wiarygodną, gdy widzą 4-punktowe uzasadnienie, kontekstowe „Streszczenie AI” i animację „Działanie Systemu”, w porównaniu do samej etykiety „KUP / SPRZEDAJ”."),
                     ("Wskaźnik zgodności HITL i krytyczność (Automation Bias)", "Przeanalizuj w zakładce „Audyt decyzji HITL” odsetek decyzji zatwierdzonych vs odrzuconych oraz sprawdź, czy badani potrafią świadomie odrzucić sygnał lub skorygować go po sprawdzeniu warunku „Co zmieni decyzję” (ochrona przed bezkrytycznym poleganiem na AI)."),
                     ("Ocena czytelności raportu mobilnego", "Poproś uczestników o przeczytanie raportu e-mail na telefonie w 30 sekund i sprawdź, ile kluczowych informacji (decyzja, ryzyko, główny news, plan działania) potrafią odtworzyć."),
                 ],

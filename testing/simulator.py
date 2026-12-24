@@ -798,6 +798,7 @@ class PortfolioBacktestSimulator:
 
             if not np.array_equal(active_mask, prev_mask):
                 next_w = curr_w.copy()
+                pre_exit_sh = float(curr_sh)
                 next_sh = float(curr_sh)
 
                 exiting = (prev_mask > 0.5) & (active_mask < 0.5)
@@ -806,12 +807,14 @@ class PortfolioBacktestSimulator:
                     next_w[exiting] = 0.0
 
                 entering = (prev_mask < 0.5) & (active_mask > 0.5)
-                if np.any(entering) and next_sh > 1e-9:
+                # Budżet ponownego wejścia pochodzi wyłącznie z istniejącej wcześniej puli Safe Haven (pre_exit_sh),
+                # aby jednoczesne wyjście innego aktywa tego samego dnia nie oddawało jego bufora ochronnego.
+                if np.any(entering) and pre_exit_sh > 1e-9:
                     prev_inactive = prev_mask < 0.5
                     denom = float(base_w[prev_inactive].sum())
                     if denom > 1e-9:
                         alloc_frac = min(1.0, float(base_w[entering].sum()) / denom)
-                        budget = next_sh * alloc_frac
+                        budget = pre_exit_sh * alloc_frac
                         enter_base_sum = float(base_w[entering].sum())
                         next_w[entering] = budget * (base_w[entering] / max(1e-9, enter_base_sum))
                         next_sh = max(0.0, next_sh - budget)

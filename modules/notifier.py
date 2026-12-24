@@ -133,6 +133,15 @@ class EmailSMTPChannel(NotificationChannel):
         if not self.is_configured():
             miss = ", ".join(self.missing_fields())
             return False, f"Brak pełnej konfiguracji e-mail ({miss}) – raport zapisano w archiwum aplikacji."
+        if not re.match(r"^[^@\s\r\n]+@[^@\s\r\n]+\.[^@\s\r\n]+$", self.recipient):
+            return False, "Nieprawidłowy format adresu e-mail odbiorcy – raport zapisano w archiwum aplikacji."
+        if any(ch in subject for ch in ("\r", "\n")):
+            subject = subject.replace("\r", " ").replace("\n", " ").strip()
+        from modules.cognitive import check_and_record_smtp_budget
+
+        allowed_smtp, smtp_err = check_and_record_smtp_budget()
+        if not allowed_smtp:
+            return False, smtp_err
         try:
             msg = MIMEMultipart("alternative")
             msg["Subject"] = subject

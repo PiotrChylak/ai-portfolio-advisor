@@ -197,10 +197,18 @@ def _build_safe_haven_return_map(safe_haven_df: pd.DataFrame | None) -> dict[str
         return {}
     tmp = safe_haven_df.copy()
     tmp["timestamp"] = pd.to_datetime(tmp["timestamp"], utc=True, format="mixed")
-    tmp = tmp.sort_values("timestamp").drop_duplicates(subset=["timestamp"]).reset_index(drop=True)
-    tmp["date_str"] = tmp["timestamp"].dt.strftime("%Y-%m-%d")
-    tmp["ret"] = tmp["price"].astype(float).pct_change().fillna(0.0)
-    return {str(r["date_str"]): float(r["ret"]) for _, r in tmp.iterrows()}
+    daily = (
+        tmp.sort_values("timestamp")
+        .set_index("timestamp")["price"]
+        .astype(float)
+        .resample("1D")
+        .last()
+        .dropna()
+    )
+    if len(daily) < 2:
+        return {}
+    rets = daily.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    return {ts.strftime("%Y-%m-%d"): float(val) for ts, val in rets.items()}
 
 
 def evaluate_paper_portfolio(

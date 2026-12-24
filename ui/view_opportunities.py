@@ -122,13 +122,7 @@ def render_opportunities_tab(
     """Renderuje zakładkę „Okazje” — skaner szerokiego rynku w separacji od portfela."""
     h_left, h_btn, h_help = st.columns([3.5, 1.0, 1.0])
     with h_left:
-        render_html_safe(
-            '<div class="section-title">Skaner okazji rynkowych</div>'
-            '<div class="section-caption">'
-            'Ocenia najpłynniejsze kryptowaluty z całego rynku wyłącznie pod kątem zakupu nowym kapitałem — '
-            'niezależnie od składu Twojego obecnego portfela.'
-            '</div>'
-        )
+        render_html_safe('<div class="section-title">Skaner okazji rynkowych</div>')
     with h_btn:
         st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
         if st.button("Skanuj rynek", icon=":material/refresh:", width="stretch", key="opp_rescan_btn"):
@@ -278,8 +272,6 @@ def render_opportunities_tab(
         # 3. Karty szczegółowe Top kandydatów (max 6 rozwijanych kart, reszta w zwięzłej tabeli)
         render_html_safe(
             f'<div class="section-title">Szczegółowa analiza kandydatów ({min(len(filtered), 6)} z {len(filtered)})</div>'
-            '<div class="section-caption">Kliknij wybrane aktywo, aby zobaczyć pełną matematykę wejścia (Z-Score, Bollinger %B, RSI, potencjał powrotu do SMA50), '
-            'kontekst NLP oraz porównanie z decyzją portfelową.</div>'
         )
         active_wl_set = set(db.get_active_watchlist())
         for idx, o in enumerate(filtered[:6]):
@@ -289,7 +281,7 @@ def render_opportunities_tab(
                     render_html_safe(
                         f'<div class="crypto-inline-hdr" style="margin-bottom:6px;">'
                         f'{render_crypto_icon_img(o.symbol, size=24)}'
-                        f'<span style="font-size:1.0rem;font-weight:900;color:#0A0A0A;">{html.escape(o.symbol)} — {html.escape(o.name)}</span>'
+                        f'<span style="font-size:1.0rem;font-weight:900;color:var(--sw-ink);">{html.escape(o.symbol)} — {html.escape(o.name)}</span>'
                         f'<span class="news-tag">{html.escape(o.sector)}</span>'
                         f'<span class="news-tag">Wol. 24h: ${o.volume_24h_usd / 1e6:,.1f}M</span>'
                         f'</div>'
@@ -331,11 +323,11 @@ def render_opportunities_tab(
                     st.markdown(f"Źródłowy nagłówek ({o.top_headline_source}): [{o.top_headline[:110]} ↗]({o.top_headline_url})")
 
                 if o.portfolio_contrast:
-                    border_col = "#D48806" if (o.in_portfolio and o.portfolio_action in {"SPRZEDAJ", "WSTRZYMAJ SIĘ"}) else "#C9C9C2"
+                    border_col = "var(--sw-gold)" if (o.in_portfolio and o.portfolio_action in {"SPRZEDAJ", "WSTRZYMAJ SIĘ"}) else "var(--sw-hair-strong)"
                     render_html_safe(
-                        f'<div style="margin-top:8px;padding:8px 12px;background:#F8F8F5;border:1px solid #D4D4CC;'
-                        f'border-left:4px solid {border_col};font-size:0.84rem;color:#18181B;line-height:1.45;">'
-                        f'<strong>Separacja od portfela:</strong> {html.escape(o.portfolio_contrast)}'
+                        f'<div style="margin-top:8px;padding:8px 12px;background:var(--sw-surface-alt);border:1px solid var(--sw-hair);border-radius:10px;'
+                        f'border-left:4px solid {border_col};font-size:0.84rem;color:var(--sw-body);line-height:1.45;">'
+                        f'<strong style="color:var(--sw-ink);">Separacja od portfela:</strong> {html.escape(o.portfolio_contrast)}'
                         f'</div>'
                     )
 
@@ -344,8 +336,6 @@ def render_opportunities_tab(
         # 4. Pełna tabela rankingowa wszystkich kandydatów
         render_html_safe(
             f'<div class="section-title">Pełny ranking skanera ({len(filtered)} aktywów)</div>'
-            '<div class="section-caption">Posortowane od najbardziej atrakcyjnych konfiguracji (matematyka 70% + NLP/Makro 30%). '
-            'Najedź na znak (?) w nagłówkach kolumn, aby zobaczyć interpretację progów.</div>'
         )
         tbl_rows = []
         for o in filtered:

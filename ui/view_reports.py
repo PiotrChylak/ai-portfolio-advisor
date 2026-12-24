@@ -1,6 +1,6 @@
 """
-Widok 5: Raporty Zbiorcze (08:00/20:00), Konfiguracja E-mail z poziomu aplikacji,
-Strojenie Matrycy Decyzyjnej oraz Audyt decyzji HITL.
+Widok: Raporty Zbiorcze (08:00/20:00), Konfiguracja odbiorcy E-mail oraz Dziennik decyzji HITL.
+(Strojenie reguł Matrycy Decyzyjnej znajduje się w osobnym module `view_decision_rules.py`.)
 """
 
 from __future__ import annotations
@@ -12,12 +12,10 @@ import streamlit as st
 
 from agents.brain import AnalysisCycleResult
 from config import ALERT_RECIPIENT_EMAIL, REPORT_TIMES, get_smtp_server_config
-from core.models import DecisionConfig
 from database.db_manager import DatabaseManager
 from modules.notifier import EmailSMTPChannel, NotificationManager
 from ui.crypto_icons import get_crypto_icon_data_uri
-from ui.guides_dialogs import open_integrations_config_dialog
-from ui.styles import HITL_LABELS, render_help_popover, render_kpi_card, style_signals_dataframe
+from ui.styles import HITL_LABELS, render_kpi_card, style_signals_dataframe
 from ui.view_opportunities import get_market_opportunities_cached
 
 
@@ -48,9 +46,8 @@ def render_reports_and_settings_tab(
     cycle: AnalysisCycleResult | None,
     offline_mode: bool = False,
 ) -> None:
-    sub_rep, sub_cfg, sub_audit = st.tabs([
+    sub_rep, sub_audit = st.tabs([
         ":material/mail: Raporty i e-mail",
-        ":material/sliders: Reguły decyzji",
         ":material/history: Dziennik decyzji",
     ])
 
@@ -84,17 +81,13 @@ def render_reports_and_settings_tab(
                 tone="good" if current_recipient else "warn",
             )
         with c3:
-            if smtp_ch.server_managed:
+            if smtp_ch.server_managed or smtp_transport_ready:
                 smtp_val = "Gotowa"
-                smtp_sub = "Skonfigurowana przez serwer — działa od razu"
-                smtp_tone = "good"
-            elif smtp_transport_ready:
-                smtp_val = "Gotowa"
-                smtp_sub = "Konfiguracja zapisana lokalnie"
+                smtp_sub = "Wysyłka e-mail aktywna po stronie serwera"
                 smtp_tone = "good"
             else:
                 smtp_val = "Archiwum lokalne"
-                smtp_sub = "Wysyłkę e-mail włączysz w panelu bocznym"
+                smtp_sub = "Podgląd oraz pobieranie HTML i TXT aktywne"
                 smtp_tone = "neutral"
             render_kpi_card("Wysyłka e-mail", smtp_val, smtp_sub, tone=smtp_tone)
 
@@ -102,18 +95,7 @@ def render_reports_and_settings_tab(
 
         # Czysty formularz — użytkownik wpisuje WYŁĄCZNIE swój adres e-mail odbiorcy
         with st.container(border=True):
-            hdr_em, hdr_cfg = st.columns([3.4, 1.3], vertical_alignment="center")
-            with hdr_em:
-                st.markdown("##### Wysyłka raportu Executive Digest na Twój e-mail")
-            with hdr_cfg:
-                if not smtp_ch.server_managed and st.button(
-                    "Konfiguracja SMTP",
-                    icon=":material/settings:",
-                    width="stretch",
-                    key="rep_open_smtp_modal",
-                    help="Otwiera ustawienia AI i serwera wysyłkowego (dostępne też w panelu bocznym).",
-                ):
-                    open_integrations_config_dialog(db)
+            st.markdown("##### Wysyłka raportu Executive Digest na Twój e-mail")
 
             em_col, btn_col = st.columns([3.2, 1.2])
             with em_col:
@@ -130,11 +112,6 @@ def render_reports_and_settings_tab(
                     db.save_setting("email_config", updated)
                     st.success(f"Zapisano adres odbiorcy: {recipient_input}" if recipient_input else "Wyczyszczono adres odbiorcy.")
                     st.rerun()
-
-            if smtp_ch.server_managed:
-                st.caption("Wysyłka raportów jest gotowa — wpisz swój adres e-mail i kliknij **Wygeneruj i wyślij**.")
-            elif not smtp_transport_ready:
-                st.caption("Podgląd raportu oraz pobieranie HTML i TXT działają zawsze. Wysyłkę e-mail możesz włączyć w panelu bocznym.")
 
         st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
 
@@ -227,70 +204,7 @@ def render_reports_and_settings_tab(
             st.info("Kliknij przycisk powyżej, aby wygenerować pierwszy raport zbiorczy.")
 
     # ------------------------------------------------------------------
-    # Podzakładka 2: Konfigurator wag Matrycy Decyzyjnej
-    # ------------------------------------------------------------------
-    with sub_cfg:
-        cfg_h1, cfg_h2 = st.columns([3.5, 1.2])
-        with cfg_h1:
-            st.caption("Zmiany zapisywane są lokalnie i od razu wpływają na decyzje Agenta oraz wyniki Backtestu.")
-        with cfg_h2:
-            render_help_popover(
-                ["combined_score", "protective_override", "strong_confirmation", "var_95", "hhi", "gpr"],
-                button_label="Jak działają reguły?",
-            )
-
-        cfg = db.load_decision_config()
-
-        with st.form("decision_config_form"):
-            st.markdown("##### Wagi sygnałów")
-            w1, w2, w3 = st.columns(3)
-            w_tech = w1.slider("Analiza techniczna", 0.0, 1.0, float(cfg.weight_technical), 0.05)
-            w_sent = w2.slider("Sentyment NLP + GPR", 0.0, 1.0, float(cfg.weight_sentiment), 0.05)
-            w_fg = w3.slider("Fear & Greed", 0.0, 0.5, float(cfg.weight_fear_greed), 0.05)
-
-            st.markdown("##### Progi sygnałów i Blokady Ochronnej")
-            p1, p2, p3 = st.columns(3)
-            buy_th = p1.slider("Próg KUP", 0.05, 0.70, float(cfg.buy_threshold), 0.02)
-            strong_buy_th = p2.slider("Próg SILNE KUP", 0.30, 0.90, float(cfg.strong_buy_threshold), 0.02)
-            sell_th = p3.slider("Próg SPRZEDAJ", -0.70, -0.05, float(cfg.sell_threshold), 0.02)
-
-            b1, b2, b3 = st.columns(3)
-            prot_tech = b1.slider("Blokada: min. technika", 0.0, 0.50, float(cfg.protective_tech_min), 0.05)
-            prot_sent = b2.slider("Blokada: maks. NLP", -0.80, -0.05, float(cfg.protective_sentiment_max), 0.02)
-            prot_gpr = b3.slider("Blokada: skok GPR (x MA30)", 1.05, 2.00, float(cfg.protective_gpr_ratio), 0.05)
-
-            st.markdown("##### Alerty ryzyka portfela")
-            r1, r2 = st.columns(2)
-            var_th = r1.slider("Próg alertu VaR 95% (%)", 2.0, 15.0, float(cfg.var_alert_threshold_pct), 0.5)
-            hhi_th = r2.slider("Próg koncentracji HHI", 0.25, 0.85, float(cfg.hhi_alert_threshold), 0.05)
-
-            c_save, c_reset = st.columns(2)
-            submitted = c_save.form_submit_button("Zapisz ustawienia", icon=":material/save:", type="primary", width="stretch")
-            reset = c_reset.form_submit_button("Przywróć domyślne", icon=":material/restart_alt:", width="stretch")
-
-            if submitted:
-                db.save_decision_config(
-                    DecisionConfig(
-                        weight_technical=w_tech,
-                        weight_sentiment=w_sent,
-                        weight_fear_greed=w_fg,
-                        buy_threshold=buy_th,
-                        strong_buy_threshold=max(strong_buy_th, buy_th + 0.05),
-                        sell_threshold=sell_th,
-                        protective_tech_min=prot_tech,
-                        protective_sentiment_max=prot_sent,
-                        protective_gpr_ratio=prot_gpr,
-                        var_alert_threshold_pct=var_th,
-                        hhi_alert_threshold=hhi_th,
-                    )
-                )
-                st.success("Zapisano ustawienia matrycy. Kliknij „Odśwież analizę rynku” w panelu bocznym.")
-            elif reset:
-                db.save_decision_config(DecisionConfig())
-                st.info("Przywrócono domyślne parametry.")
-
-    # ------------------------------------------------------------------
-    # Podzakładka 3: Audyt decyzji HITL i historia alertów
+    # Podzakładka 2: Audyt decyzji HITL i historia alertów
     # ------------------------------------------------------------------
     with sub_audit:
         history = db.get_recommendation_history(limit=60)
@@ -317,7 +231,6 @@ def render_reports_and_settings_tab(
                     help_text="Odsetek rekomendacji Agenta zaakceptowanych przez inwestora (ciągłość decyzji jest zachowywana przy odświeżeniu, jeśli sygnał się nie zmienił).",
                 )
 
-            st.caption("Ciągłość HITL aktywna: zatwierdzone, odrzucone lub odłożone decyzje są zachowywane po odświeżeniu danych rynkowych, dopóki rekomendacja Agenta dla aktywa nie ulegnie zmianie.")
             st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
             hist_df = pd.DataFrame([
                 {

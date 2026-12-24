@@ -173,12 +173,22 @@ def fetch_broad_market_ohlcv(
 
     if not offline_mode:
         try:
-            resp = requests.get(
-                "https://api.binance.com/api/v3/ticker/24hr",
-                headers={"User-Agent": "AI-Portfolio-Agent/1.0"},
-                timeout=5.0,
-            )
-            if resp.status_code == 200:
+            active_binance_base = "https://data-api.binance.vision"
+            resp = None
+            for base_url in ("https://data-api.binance.vision", "https://api.binance.com"):
+                try:
+                    r = requests.get(
+                        f"{base_url}/api/v3/ticker/24hr",
+                        headers={"User-Agent": "AI-Portfolio-Agent/1.0"},
+                        timeout=5.0,
+                    )
+                    if r.status_code == 200:
+                        resp = r
+                        active_binance_base = base_url
+                        break
+                except Exception:
+                    continue
+            if resp is not None and resp.status_code == 200:
                 raw_tickers = resp.json()
                 liquid: list[dict[str, Any]] = []
                 by_base: dict[str, dict[str, Any]] = {}
@@ -239,7 +249,7 @@ def fetch_broad_market_ohlcv(
                 def _fetch_kline(item: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
                     try:
                         kr = requests.get(
-                            "https://api.binance.com/api/v3/klines",
+                            f"{active_binance_base}/api/v3/klines",
                             params={"symbol": item["pair"], "interval": "1d", "limit": 92},
                             headers={"User-Agent": "AI-Portfolio-Agent/1.0"},
                             timeout=4.0,
@@ -450,16 +460,18 @@ def evaluate_opportunity(
     vol_ma20 = float(vol_s.tail(20).mean()) if len(vol_s) >= 5 else 0.0
     vol_ratio = float(vol_s.iloc[-1] / vol_ma20) if vol_ma20 > 0 else 1.0
 
-    is_stabilizing = (
-        macd_improving
-        or (rsi_prev < 32.0 and rsi > rsi_prev + 0.8)
-        or (change_24h_pct >= 0.6 and z_score_60 <= -0.8)
-    )
     is_falling_knife = (
         last_p < sma20
         and macd_hist < 0
         and (not macd_improving)
         and (change_24h_pct <= -2.2 or (adx >= 28.0 and rsi < 33.0))
+    )
+    # Wzajemna rozłączność: aktywo zakwalifikowane jako „spadający nóż” nie może jednocześnie
+    # otrzymać premii za wyhamowanie spadku.
+    is_stabilizing = (not is_falling_knife) and (
+        macd_improving
+        or (rsi_prev < 32.0 and rsi > rsi_prev + 0.8)
+        or (change_24h_pct >= 0.6 and z_score_60 <= -0.8)
     )
 
     # 5. Sentyment NLP dla tego aktywa + kontrariański kontekst Fear & Greed
@@ -529,10 +541,10 @@ def evaluate_opportunity(
     mom_pts = 32.0
     if last_p > sma20:
         mom_pts += 14.0
-    if sma20 > sma50:
-        mom_pts += 12.0
-    elif tech.ma_crossover == "GOLDEN_CROSS":
+    if tech.ma_crossover == "GOLDEN_CROSS":
         mom_pts += 15.0
+    elif sma20 > sma50:
+        mom_pts += 12.0
     if last_p < sma20 and last_p < sma50:
         mom_pts -= 16.0
 

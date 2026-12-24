@@ -1,0 +1,27 @@
+# Nigdy nie pakuj lokalnych sekretów, baz ani ciężkiego .venv do obrazu Cloud Run!
+.git/
+.gitignore
+.venv/
+venv/
+env/
+.env
+.env.*
+.streamlit/secrets.toml
+database/*.db
+database/*.db-wal
+database/*.db-shm
+*.sqlite
+*.sqlite3
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+tests/
+*.pdf
+*.docx
+*.doc
+*.log
+.vscode/
+.idea/
+run_app.ps1
+run_worker.ps1

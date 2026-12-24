@@ -1,22 +1,22 @@
 [theme]
 base = "light"
-primaryColor = "#111111"
-backgroundColor = "#F8F8F5"
-secondaryBackgroundColor = "#FFFFFF"
-textColor = "#0A0A0A"
+primaryColor = "#23262B"
+backgroundColor = "#ECEAE2"
+secondaryBackgroundColor = "#E2DFD5"
+textColor = "#1D1F23"
 font = "sans serif"
-baseRadius = "none"
-buttonRadius = "none"
-borderColor = "#111111"
-dataframeBorderColor = "#111111"
-dataframeHeaderBackgroundColor = "#EFEFEA"
-dataframeHeaderTextColor = "#0A0A0A"
+baseRadius = "medium"
+buttonRadius = "medium"
+borderColor = "#CCC8BC"
+dataframeBorderColor = "#CCC8BC"
+dataframeHeaderBackgroundColor = "#E3E0D6"
+dataframeHeaderTextColor = "#1D1F23"
 showWidgetBorder = true
 showSidebarBorder = true
-linkColor = "#0A0A0A"
-greenColor = "#0A7A3E"
-redColor = "#C41230"
-orangeColor = "#B47200"
+linkColor = "#1D1F23"
+greenColor = "#146C43"
+redColor = "#B4233C"
+orangeColor = "#B5730A"
 
 [browser]
 gatherUsageStats = false

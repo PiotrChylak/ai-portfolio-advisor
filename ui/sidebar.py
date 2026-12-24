@@ -8,13 +8,13 @@ import streamlit as st
 
 from config import DEFAULT_WALLET_ADDRESS, HISTORICAL_DAYS_DEFAULT, WEB3_NETWORKS, get_gemini_api_key
 from database.db_manager import DatabaseManager
+from modules.cognitive import get_gemini_usage_stats
 from ui.chat_widget import open_ai_chat_dialog
 from ui.guides_dialogs import (
-    open_integrations_config_dialog,
     open_thesis_guide_dialog,
     open_user_guide_dialog,
 )
-from ui.styles import format_usd, open_full_glossary_dialog
+from ui.styles import format_usd, open_full_glossary_dialog, render_html_safe
 from wallet.connector import (
     CHAIN_SHORT_BADGES,
     SUPPORTED_CHAIN_LABELS,
@@ -321,9 +321,6 @@ def _wallet_key(addr: str) -> str:
 def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
     """Renderuje panel sterowania z obsługą listy portfeli Multi-Chain (auto-wykrywanie sieci)."""
     with st.sidebar:
-        st.markdown("### Doradca AI")
-        st.caption("Tryb doradczy · wyłącznie do odczytu")
-
         run_cycle_clicked = st.button(
             "Odśwież analizę rynku",
             type="primary",
@@ -346,15 +343,6 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
             if st.button("Praca mgr", icon=":material/school:", width="stretch", key="sb_open_thesis_guide", help="Przewodnik metodologiczny do pracy magisterskiej: teoria, badania ilościowe, UX/XAI/HITL i ograniczenia"):
                 open_thesis_guide_dialog()
 
-        if st.button(
-            "Konfiguracja AI / E-mail",
-            icon=":material/vpn_key:",
-            width="stretch",
-            key="sb_open_integrations_cfg",
-            help="Status i bezpieczna konfiguracja klucza Gemini AI oraz poczty wysyłkowej SMTP.",
-        ):
-            open_integrations_config_dialog(db)
-
         st.markdown("---")
         st.markdown("##### Portfele")
 
@@ -374,7 +362,22 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
         wallet_address = wallet_entries[0]["address"] if wallet_entries else DEFAULT_WALLET_ADDRESS
         network = "auto"
 
-        if not use_demo_wallet:
+        if use_demo_wallet:
+            custom_demo_saved = db.get_setting("custom_demo_holdings", None)
+            has_custom_demo = isinstance(custom_demo_saved, list) and len(custom_demo_saved) > 0
+            st.caption(
+                f"Aktywny: **{'Własny · ' + str(len(custom_demo_saved)) + ' aktywów' if has_custom_demo else 'Domyślny · 5 aktywów'}**"
+            )
+            if st.button(
+                "Stwórz / edytuj portfel demo",
+                icon=":material/edit_note:",
+                width="stretch",
+                key="sb_open_demo_builder",
+                help="Dodawaj po kolei aktywa, ich ilości oraz uśrednione ceny zakupu, aby testować analizę na własnym portfelu demo.",
+            ):
+                st.session_state.pop("demo_builder_draft", None)
+                open_demo_portfolio_builder_dialog(db)
+        else:
             active_n = sum(1 for w in wallet_entries if w.get("enabled", True))
             st.caption(
                 f"Aktywne portfele: **{active_n}/{len(wallet_entries)}** · "
@@ -568,7 +571,7 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
                 db.save_setting("nlp_mode", nlp_mode)
             has_gemini_key = bool(get_gemini_api_key())
             if nlp_mode in {"finbert_gemini", "gemini"} and not has_gemini_key:
-                st.caption("Klucz Gemini AI nie jest aktywny — system użyje lokalnego silnika.")
+                st.caption("Usługa Gemini AI jest chwilowo niedostępna — system użyje lokalnego silnika.")
             saved_use_llm = db.get_setting("use_llm_rationale", has_gemini_key)
             default_llm = bool(saved_use_llm) if has_gemini_key else False
             use_llm_rationale = st.checkbox(
@@ -578,7 +581,7 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
                 help=(
                     "Generuje spersonalizowane opisy rekomendacji oraz podsumowanie portfela przez Gemini AI."
                     if has_gemini_key
-                    else "Aktywuj klucz Gemini AI w Konfiguracji AI / E-mail, aby odblokować."
+                    else "Funkcja wymaga aktywnego klucza AI po stronie serwera."
                 ),
             )
             if has_gemini_key and use_llm_rationale != bool(saved_use_llm):
@@ -604,22 +607,6 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
             if show_top_tickers != saved_show_tickers:
                 db.save_setting("show_top_tickers", show_top_tickers)
 
-            st.markdown("---")
-            custom_demo_saved = db.get_setting("custom_demo_holdings", None)
-            has_custom_demo = isinstance(custom_demo_saved, list) and len(custom_demo_saved) > 0
-            st.caption(
-                f"**Portfel demo:** {'Własny · ' + str(len(custom_demo_saved)) + ' aktywów' if has_custom_demo else 'Domyślny · 5 aktywów'}"
-            )
-            if st.button(
-                "Stwórz / edytuj portfel demo",
-                icon=":material/edit_note:",
-                width="stretch",
-                key="sb_open_demo_builder",
-                help="Dodawaj po kolei aktywa, ich ilości oraz uśrednione ceny zakupu, aby testować analizę na własnym portfelu demo.",
-            ):
-                st.session_state.pop("demo_builder_draft", None)
-                open_demo_portfolio_builder_dialog(db)
-
         cycle = st.session_state.get("last_cycle")
         if cycle is not None:
             if nlp_mode != getattr(cycle, "nlp_mode", "auto"):
@@ -630,12 +617,19 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
                 st.warning(f"Gemini: {cycle.rationale_warning[:140]}")
 
             st.markdown("---")
+            gem_line = ""
+            if get_gemini_api_key():
+                g_stats = get_gemini_usage_stats()
+                gem_line = (
+                    f"  \n**Limit AI dziś:** `{g_stats['requests_today']}/{g_stats['daily_limit']}` "
+                    f"(cache: `{g_stats['cache_hits_today']}`)"
+                )
             st.caption(
                 f"**Aktualizacja:** {cycle.completed_at[11:16]} UTC  \n"
                 f"**Portfel:** `{cycle.wallet_status[:80]}`  \n"
                 f"**Silnik NLP:** `{cycle.nlp_engine}`  \n"
                 f"**Uzasadnienia:** `{getattr(cycle, 'rationale_engine', 'Szablon lokalny')}`  \n"
-                f"**Dane cenowe:** `{cycle.market_source}`"
+                f"**Dane cenowe:** `{cycle.market_source}`{gem_line}"
             )
 
     return {

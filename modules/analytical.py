@@ -153,7 +153,7 @@ def compute_technical_dataframe(
 
 def compute_var_metrics(returns: pd.Series) -> dict[str, float]:
     """Wylicza historyczny Value at Risk (VaR 95%/99%) oraz CVaR 95% (Jorion, 2007)."""
-    clean = pd.to_numeric(returns, errors="coerce").dropna()
+    clean = pd.to_numeric(returns, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
     if len(clean) < 5:
         return {
             "volatility_annual": 0.0,
@@ -236,6 +236,8 @@ class AnalyticalEngine:
 
         daily_df = self._normalize_to_daily(price_df)
         enriched = self.enrich_dataframe(daily_df)
+        if enriched is None or enriched.empty:
+            return TechnicalSignals(coingecko_id=coingecko_id, symbol=symbol, current_price=0.0)
         latest = enriched.iloc[-1]
         prev = enriched.iloc[-2] if len(enriched) >= 2 else latest
 
@@ -584,7 +586,9 @@ class AnalyticalEngine:
             return tmp
         median_step_hours = tmp["timestamp"].diff().dropna().dt.total_seconds().median() / 3600.0
         if median_step_hours < 18.0:
-            agg_dict: dict[str, str] = {"price": "last", "volume": "sum"}
+            agg_dict: dict[str, str] = {"price": "last"}
+            if "volume" in tmp.columns:
+                agg_dict["volume"] = "sum"
             if "open" in tmp.columns:
                 agg_dict["open"] = "first"
             if "high" in tmp.columns:

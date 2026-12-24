@@ -55,10 +55,10 @@ def is_gemini_server_managed() -> bool:
 def get_gemini_api_key() -> str:
     """
     Dynamicznie odczytuje GEMINI_API_KEY:
-    1) z `.env` / zmiennych środowiskowych / `st.secrets` (preferowane na hostingu — działa od razu dla każdego),
+    1) z zmiennych środowiskowych hostingu (Cloud Run / Secret Manager) lub `.env` / `st.secrets`,
     2) opcjonalnie z tymczasowego klucza sesji (`st.session_state`), jeśli brak klucza serwerowego.
     """
-    load_dotenv(ENV_PATH, override=True)
+    load_dotenv(ENV_PATH, override=False)
     server_key = get_secret_value("GEMINI_API_KEY", "")
     if server_key:
         return server_key
@@ -102,14 +102,14 @@ def get_smtp_server_config() -> dict[str, object]:
 
 
 def get_x_bearer_token() -> str:
-    """Dynamicznie odczytuje X_BEARER_TOKEN z pliku .env / zmiennych środowiskowych / st.secrets."""
-    load_dotenv(ENV_PATH, override=True)
+    """Dynamicznie odczytuje X_BEARER_TOKEN z zmiennych środowiskowych / .env / st.secrets."""
+    load_dotenv(ENV_PATH, override=False)
     return get_secret_value("X_BEARER_TOKEN", "")
 
 
 def get_reddit_credentials() -> tuple[str, str]:
     """Dynamicznie odczytuje opcjonalne klucze Reddit OAuth2 (REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET)."""
-    load_dotenv(ENV_PATH, override=True)
+    load_dotenv(ENV_PATH, override=False)
     client_id = get_secret_value("REDDIT_CLIENT_ID", "")
     client_secret = get_secret_value("REDDIT_CLIENT_SECRET", "")
     return client_id, client_secret
@@ -351,13 +351,67 @@ FINBERT_ALLOW_DOWNLOAD = os.getenv("FINBERT_ALLOW_DOWNLOAD", "false").lower() ==
 # Opcjonalny klucz Google Gemini do generowania zaawansowanych uzasadnień i/lub analizy NLP
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL_NAME = os.getenv("GEMINI_MODEL_NAME", "gemini-2.5-flash")
+GEMINI_LITE_MODEL_NAME = os.getenv("GEMINI_LITE_MODEL_NAME", "gemini-3.5-flash-lite")
+# Ochrona limitów darmowego planu Google AI Studio (budżet zapytań + cache współdzielony między użytkownikami)
+GEMINI_DAILY_REQUEST_LIMIT = int(os.getenv("GEMINI_DAILY_REQUEST_LIMIT", "180"))
+GEMINI_RPM_LIMIT = int(os.getenv("GEMINI_RPM_LIMIT", "10"))
+GEMINI_CACHE_TTL_RATIONALES_SEC = int(os.getenv("GEMINI_CACHE_TTL_RATIONALES_SEC", "2700"))  # 45 min
+GEMINI_CACHE_TTL_SUMMARY_SEC = int(os.getenv("GEMINI_CACHE_TTL_SUMMARY_SEC", "1800"))        # 30 min
+GEMINI_CACHE_TTL_QA_SEC = int(os.getenv("GEMINI_CACHE_TTL_QA_SEC", "900"))                   # 15 min
+GEMINI_CACHE_TTL_SENTIMENT_SEC = int(os.getenv("GEMINI_CACHE_TTL_SENTIMENT_SEC", "604800"))  # 7 dni
 
 # ==========================================
 # 6. HARMONOGRAM RAPORTÓW, POWIADOMIENIA I BAZA DANYCH (Rozdz. 2.4)
 # ==========================================
-DB_PATH = os.path.join(os.path.dirname(__file__), "database", "agent_data.db")
+DB_PATH = os.getenv("DB_PATH", os.path.join(os.path.dirname(__file__), "database", "agent_data.db"))
+IS_CLOUD_RUN = bool(os.getenv("K_SERVICE", "").strip()) or os.getenv("MULTI_USER_ISOLATION", "false").lower() == "true"
+SHARED_CACHE_DB_PATH = os.getenv(
+    "SHARED_CACHE_DB_PATH",
+    os.path.join("/tmp", "ai_advisor_shared_cache.db") if IS_CLOUD_RUN else DB_PATH,
+)
+SMTP_DAILY_LIMIT = int(os.getenv("SMTP_DAILY_LIMIT", "40"))
 REPORT_TIMES = ["08:00", "20:00"]
 SCRAPER_INTERVAL_MINUTES = int(os.getenv("SCRAPER_INTERVAL_MINUTES", "30"))
+
+
+def get_active_session_db_path() -> str:
+    """
+    Zwraca ścieżkę do bazy SQLite dla bieżącej sesji:
+    - Lokalnie: współdzielony trwały plik `DB_PATH` (zapamiętuje ustawienia między uruchomieniami).
+    - Na Google Cloud Run (`K_SERVICE` / `MULTI_USER_ISOLATION=true`): odizolowana prywatna baza
+      per sesja przeglądarki w `/tmp/ai_advisor_sessions/`, dzięki czemu użytkownicy otrzymujący
+      link NIE widzą nawzajem swoich adresów e-mail, portfeli ani decyzji HITL (podczas gdy cache
+      Gemini i budżet Free Tier pozostają współdzielone w `SHARED_CACHE_DB_PATH`).
+    """
+    if not IS_CLOUD_RUN:
+        return DB_PATH
+    try:
+        import time
+        import uuid
+        import streamlit as st
+
+        existing = st.session_state.get("_isolated_session_db_path")
+        if isinstance(existing, str) and existing:
+            return existing
+        sess_dir = os.path.join("/tmp", "ai_advisor_sessions")
+        os.makedirs(sess_dir, exist_ok=True)
+        # Lekkie czyszczenie nieaktywnych baz starszych niż 3 godziny (ochrona RAM /tmp na Cloud Run)
+        now = time.time()
+        try:
+            for fname in os.listdir(sess_dir):
+                fpath = os.path.join(sess_dir, fname)
+                if os.path.isfile(fpath) and (now - os.path.getmtime(fpath)) > 10800:
+                    try:
+                        os.remove(fpath)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        new_path = os.path.join(sess_dir, f"sess_{uuid.uuid4().hex[:16]}.db")
+        st.session_state["_isolated_session_db_path"] = new_path
+        return new_path
+    except Exception:
+        return DB_PATH
 
 # Konfiguracja SMTP (opcjonalna – brak danych przełącza raporty w tryb podglądu i archiwizacji w bazie)
 SMTP_HOST = os.getenv("SMTP_HOST", "")

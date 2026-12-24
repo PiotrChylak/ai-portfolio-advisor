@@ -24,13 +24,116 @@ from agents.brain import AnalysisCycleResult
 from core.models import DecisionConfig
 from database.db_manager import DatabaseManager
 from ui.crypto_icons import render_crypto_icon_img
-from ui.styles import ACTION_COLORS, RULE_LABELS_PL, format_usd, render_html_safe
+from ui.styles import ACTION_COLORS, RULE_LABELS_PL, format_usd, is_dark_theme, render_html_safe
+
+
+def _apply_dark_mode_to_flow_html(html_doc: str) -> str:
+    """Przełącza osadzony schemat HTML/SVG/JS (iframe) na spójny tryb ciemny Obsidian Swiss Glass & Gold."""
+    out = html_doc
+    # Najpierw zabezpiecz ciemne karty Read-Only / HITL oraz białe napisy na kolorowych badge'ach
+    out = out.replace('fill="#FFFFFF"', '__KEEP_WHITE_FILL__')
+    out = out.replace('<rect x="32" y="0" width="28" height="19" rx="2" __KEEP_WHITE_FILL__', '<rect x="32" y="0" width="28" height="19" rx="2" fill="#1E293B"')
+    out = out.replace('fill="#111111" class="readonly-dark-box"', '__KEEP_DARK_BOX__')
+
+    # Zamiana jasnych kolorów SVG/JS na ciemną, wysokokontrastową paletę Obsidian & Gold
+    replacements = [
+        ("#E8F5EE", "#0D3B2E"),
+        ("#FCECEF", "#421524"),
+        ("#075C2E", "#6EE7B7"),
+        ("#9E0B24", "#FDA4AF"),
+        ("#0A7A3E", "#10B981"),
+        ("#C41230", "#F43F5E"),
+        ("#0E7490", "#38BDF8"),
+        ("#D48806", "#F59E0B"),
+        ("#A66A00", "#FBBF24"),
+        ("#F8F8F5", "#151D2F"),
+        ("#F4F4EE", "#1B253A"),
+        ("#EFEFEA", "#1E293B"),
+        ("#DCDCD4", "#2B364E"),
+        ("#C9C9C2", "#334155"),
+        ("#D4D4CC", "#CBD5E1"),
+        ("#52525B", "#94A3B8"),
+        ("#3F3F46", "#94A3B8"),
+        ("#0A0A0A", "#F8FAFC"),
+        ('fill="#111111"', 'fill="#CBD5E1"'),
+        ('stroke="#111111"', 'stroke="#94A3B8"'),
+        ("'#111111'", "'#0B101D'"),
+    ]
+    for src, dst in replacements:
+        out = out.replace(src, dst)
+
+    out = out.replace("__KEEP_WHITE_FILL__", 'fill="#FFFFFF"')
+    out = out.replace("__KEEP_DARK_BOX__", 'fill="#090D18" stroke="rgba(245,158,11,0.42)" stroke-width="1"')
+
+    dark_css = """
+<style id="obsidian-dark-flow">
+  body { background: transparent !important; color: #E2E8F0 !important; }
+  .pic-shell, .flow-shell {
+    background: #111726 !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    border-top: 4px solid #F59E0B !important;
+    border-radius: 14px !important;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45) !important;
+  }
+  .top-bar, .flow-toolbar { border-bottom-color: rgba(255, 255, 255, 0.11) !important; }
+  .p-btn, .f-btn {
+    background: rgba(255, 255, 255, 0.07) !important;
+    border: 1px solid rgba(255, 255, 255, 0.18) !important;
+    border-radius: 8px !important;
+    color: #F8FAFC !important;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28) !important;
+  }
+  .p-btn:hover, .f-btn:hover { background: rgba(255, 255, 255, 0.14) !important; border-color: rgba(251, 191, 36, 0.60) !important; }
+  .p-btn.primary, .f-btn.primary {
+    background: linear-gradient(135deg, #F59E0B 0%, #D97706 100%) !important;
+    color: #090C14 !important;
+    border-color: rgba(253, 230, 138, 0.55) !important;
+  }
+  .p-btn.sc-harmony.active-sc { background: #059669 !important; color: #FFFFFF !important; border-color: #34D399 !important; }
+  .p-btn.sc-shock.active-sc { background: #E11D48 !important; color: #FFFFFF !important; border-color: #FB7185 !important; }
+  .f-btn.step-active { background: #F59E0B !important; color: #090C14 !important; border-color: #FDE68A !important; }
+  .canvas-box, .svg-wrap {
+    background: #0B101D !important;
+    border: 1px solid rgba(255, 255, 255, 0.10) !important;
+    border-radius: 12px !important;
+  }
+  .card-bg, .node-box {
+    fill: #151E31 !important;
+    stroke: rgba(255, 255, 255, 0.18) !important;
+    rx: 6;
+  }
+  .stage-g:hover .card-bg, .stage-g.selected .card-bg, .stage-group.active .node-box {
+    stroke: #F59E0B !important;
+  }
+  .col-hdr, .stage-hdr { fill: #94A3B8 !important; }
+  .col-hdr.selected-hdr, .stage-hdr.active-hdr { fill: #FBBF24 !important; }
+  .ttl, .n-title { fill: #F8FAFC !important; }
+  .sub, .n-sub { fill: #94A3B8 !important; }
+  .flow-hint { color: #94A3B8 !important; }
+  .pipe { stroke: #475569 !important; }
+  .explain-card, .story-panel {
+    background: #151E31 !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    border-left-width: 5px !important;
+    border-radius: 12px !important;
+  }
+  .explain-title, .story-title { color: #F8FAFC !important; }
+  .explain-body, .story-body { color: #CBD5E1 !important; }
+  .explain-kicker, .story-kicker { color: #FBBF24 !important; }
+  .explain-takeaway, .story-takeaway { color: #6EE7B7 !important; border-top-color: rgba(255, 255, 255, 0.14) !important; }
+  .story-badge { background: rgba(255, 255, 255, 0.08) !important; border-color: rgba(255, 255, 255, 0.20) !important; color: #F8FAFC !important; border-radius: 6px !important; }
+  .explain-pill { border-color: rgba(255, 255, 255, 0.20) !important; border-radius: 6px !important; }
+  .reset-link { background: rgba(255, 255, 255, 0.08) !important; border-color: rgba(255, 255, 255, 0.20) !important; color: #E2E8F0 !important; border-radius: 6px !important; }
+  .progress-bar-bg { background: rgba(255, 255, 255, 0.10) !important; border-radius: 4px !important; }
+</style>
+"""
+    return out.replace("</head>", dark_css + "</head>", 1)
 
 
 # ==============================================================================
 # TRYB 1: MODEL OGÓLNY (OBRAZKOWY I MOCNO ANIMOWANY — DLA KAŻDEGO ODBIORCY)
 # ==============================================================================
-def build_general_pictorial_flow_html() -> str:
+def build_general_pictorial_flow_html(dark_mode: bool = False) -> str:
     """
     Generuje samodzielny, obrazkowy i bogato animowany schemat ogólnego działania systemu AI
     z pełnym przebiegiem widocznym jednocześnie od razu (wszystkie 5 etapów i strumienie
@@ -132,7 +235,7 @@ def build_general_pictorial_flow_html() -> str:
     }
     scenarios_json = json.dumps(scenarios_data, ensure_ascii=False).replace("</", "<\\/")
 
-    return f"""<!DOCTYPE html>
+    html_doc = f"""<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
@@ -141,15 +244,17 @@ def build_general_pictorial_flow_html() -> str:
   body {{
     margin: 0;
     padding: 4px 2px 10px 2px;
-    background: #F8F8F5;
+    background: #ECEAE2;
     font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-    color: #0A0A0A;
+    color: #1D1F23;
   }}
   .pic-shell {{
-    background: #FFFFFF;
-    border: 1px solid #111111;
-    border-top: 4px solid #D48806;
+    background: #F5F4EE;
+    border: 1px solid rgba(29, 31, 35, 0.16);
+    border-top: 4px solid #C27D0E;
+    border-radius: 14px;
     padding: 14px 16px 16px 16px;
+    box-shadow: 0 6px 20px rgba(29, 31, 35, 0.05);
   }}
   .top-bar {{
     display: flex;
@@ -157,9 +262,36 @@ def build_general_pictorial_flow_html() -> str:
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding-bottom: 11px;
-    margin-bottom: 11px;
-    border-bottom: 1px solid #DCDCD4;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid rgba(29, 31, 35, 0.12);
+  }}
+  .stage-nav-bar {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 10px;
+  }}
+  .stage-pill {{
+    appearance: none;
+    border: 1px solid rgba(29, 31, 35, 0.18);
+    border-radius: 999px;
+    background: #EAE7DE;
+    color: #30333A;
+    font-family: "JetBrains Mono", Consolas, monospace;
+    font-size: 11px;
+    font-weight: 750;
+    padding: 4px 10px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }}
+  .stage-pill:hover {{ background: #DFDBD0; border-color: #23262B; color: #1D1F23; }}
+  .stage-pill.active-pill {{
+    background: #C27D0E;
+    color: #FFFFFF;
+    border-color: #915906;
+    box-shadow: 0 0 0 3px rgba(194, 125, 14, 0.24);
   }}
   .btn-row {{
     display: flex;
@@ -169,26 +301,28 @@ def build_general_pictorial_flow_html() -> str:
   }}
   .p-btn {{
     appearance: none;
-    border: 1px solid #111111;
-    background: #FFFFFF;
-    color: #18181B;
+    border: 1px solid rgba(29, 31, 35, 0.22);
+    border-radius: 9px;
+    background: #F5F4EE;
+    color: #1D1F23;
     font-family: inherit;
     font-size: 12px;
     font-weight: 700;
     padding: 6px 12px;
     cursor: pointer;
-    box-shadow: 2px 2px 0 #111111;
-    transition: transform 0.08s ease, background 0.14s ease;
+    box-shadow: 0 2px 6px rgba(29, 31, 35, 0.08);
+    transition: transform 0.08s ease, background 0.14s ease, box-shadow 0.14s ease;
   }}
-  .p-btn:hover {{ background: #EFEFEA; transform: translate(-1px, -1px); }}
-  .p-btn.primary {{ background: #111111; color: #FFFFFF; border-left: 4px solid #D48806; }}
-  .p-btn.sc-harmony.active-sc {{ background: #0A7A3E; color: #FFFFFF; border-color: #111111; }}
-  .p-btn.sc-shock.active-sc {{ background: #C41230; color: #FFFFFF; border-color: #111111; }}
+  .p-btn:hover {{ background: #EAE7DE; transform: translateY(-1px); }}
+  .p-btn.primary {{ background: #23262B; color: #F5F4EE; border-left: 4px solid #C27D0E; }}
+  .p-btn.sc-harmony.active-sc {{ background: #146C43; color: #FFFFFF; border-color: #0E4F31; box-shadow: 0 0 0 3px rgba(20, 108, 67, 0.22); }}
+  .p-btn.sc-shock.active-sc {{ background: #B4233C; color: #FFFFFF; border-color: #87182B; box-shadow: 0 0 0 3px rgba(180, 35, 60, 0.22); }}
   .canvas-box {{
     width: 100%;
     overflow-x: auto;
-    background: #F8F8F5;
-    border: 1px solid #C9C9C2;
+    background: #ECEAE1;
+    border: 1px solid rgba(29, 31, 35, 0.14);
+    border-radius: 12px;
     padding: 10px 6px;
   }}
   svg#pic-svg {{
@@ -202,29 +336,47 @@ def build_general_pictorial_flow_html() -> str:
     font-family: "JetBrains Mono", Consolas, monospace;
     font-size: 10.5px;
     font-weight: 800;
-    fill: #18181B;
+    fill: #4A4F57;
     letter-spacing: 0.08em;
     text-transform: uppercase;
+    transition: fill 0.2s ease;
   }}
-  .col-hdr.selected-hdr {{ fill: #A66A00; }}
+  .col-hdr.selected-hdr {{ fill: #FFFFFF !important; }}
+  .hdr-pill-bg {{
+    opacity: 0;
+    fill: #C27D0E;
+    transition: opacity 0.22s ease;
+  }}
+  .hdr-pill-bg.active {{ opacity: 1; }}
   .card-bg {{
-    fill: #FFFFFF;
-    stroke: #111111;
+    fill: #F8F7F2;
+    stroke: rgba(29, 31, 35, 0.34);
     stroke-width: 1.4;
-    transition: stroke 0.2s ease, stroke-width 0.2s ease;
+    rx: 6;
+    transition: stroke 0.2s ease, stroke-width 0.2s ease, fill 0.2s ease;
   }}
-  .stage-g {{ cursor: pointer; }}
+  @keyframes activeCardPulse {{
+    0%, 100% {{ filter: drop-shadow(0 5px 14px rgba(194, 125, 14, 0.32)); }}
+    50%      {{ filter: drop-shadow(0 8px 22px rgba(194, 125, 14, 0.54)); }}
+  }}
+  .stage-g {{ cursor: pointer; transition: opacity 0.22s ease, filter 0.22s ease; }}
+  svg#pic-svg.has-selection .stage-g:not(.selected) {{
+    opacity: 0.38;
+    filter: saturate(0.55);
+  }}
   .stage-g:hover .card-bg {{
-    stroke: #D48806;
-    stroke-width: 2.1;
+    stroke: #C27D0E;
+    stroke-width: 2.3;
+    fill: #FCF9F0;
   }}
   .stage-g.selected .card-bg {{
-    stroke: #D48806;
-    stroke-width: 2.5;
-    filter: drop-shadow(3px 3px 0px rgba(212, 136, 6, 0.34));
+    fill: #FFF7E0 !important;
+    stroke: #C27D0E !important;
+    stroke-width: 3.6 !important;
+    animation: activeCardPulse 2.0s ease-in-out infinite;
   }}
-  .ttl {{ font-size: 12.5px; font-weight: 800; fill: #0A0A0A; }}
-  .sub {{ font-size: 10.4px; fill: #3F3F46; }}
+  .ttl {{ font-size: 12.5px; font-weight: 800; fill: #1D1F23; }}
+  .sub {{ font-size: 10.4px; fill: #4E535B; }}
   .mono {{ font-family: "JetBrains Mono", Consolas, monospace; font-size: 10.2px; font-weight: 800; }}
   .stream-path {{
     fill: none;
@@ -294,9 +446,10 @@ def build_general_pictorial_flow_html() -> str:
   /* Karta prostego opisu pod całym przebiegiem */
   .explain-card {{
     margin-top: 12px;
-    background: #FFFFFF;
-    border: 1px solid #111111;
-    border-left: 6px solid #0A7A3E;
+    background: #F8F7F2;
+    border: 1px solid rgba(29, 31, 35, 0.16);
+    border-left: 6px solid #146C43;
+    border-radius: 12px;
     padding: 13px 16px;
     transition: border-left-color 0.25s ease;
   }}
@@ -357,11 +510,20 @@ def build_general_pictorial_flow_html() -> str:
   <!-- Pasek wyboru scenariusza (cały przepływ działa od razu jednocześnie!) -->
   <div class="top-bar">
     <div class="btn-row">
-      <span style="font-size:11.5px;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;color:#3F3F46;margin-right:4px;">Scenariusz działania:</span>
+      <span style="font-size:11.5px;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;color:#4E535B;margin-right:4px;">Scenariusz działania:</span>
       <button id="sc-harmony" class="p-btn sc-harmony active-sc" type="button">▲ Zgodny wzrost (Silne Potwierdzenie)</button>
       <button id="sc-shock" class="p-btn sc-shock" type="button">🛡 Nagły szok z newsów (Blokada Ochronna!)</button>
     </div>
     <button id="btn-play" class="p-btn primary" type="button">⏸ Zatrzymaj ruch</button>
+  </div>
+  <div class="stage-nav-bar">
+    <span style="font-size:10.5px;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;color:#5B6068;margin-right:2px;">Podświetl etap:</span>
+    <button class="stage-pill active-pill" data-pick="0" type="button">Wszystkie</button>
+    <button class="stage-pill" data-pick="1" type="button">1 · Dane</button>
+    <button class="stage-pill" data-pick="2" type="button">2 · 3 Ekspertów</button>
+    <button class="stage-pill" data-pick="3" type="button">3 · Waga + Tarcza</button>
+    <button class="stage-pill" data-pick="4" type="button">4 · Gemini AI</button>
+    <button class="stage-pill" data-pick="5" type="button">5 · Człowiek HITL</button>
   </div>
 
   <div class="canvas-box">
@@ -381,12 +543,17 @@ def build_general_pictorial_flow_html() -> str:
         </marker>
       </defs>
 
-      <!-- Nagłówki 5 kolumn -->
-      <text id="ch-1" class="col-hdr" x="16" y="22">1 · ŚWIAT I DANE</text>
-      <text id="ch-2" class="col-hdr" x="234" y="22">2 · 3 EKSPERTÓW AI</text>
-      <text id="ch-3" class="col-hdr" x="466" y="22">3 · WAGA + TARCZA</text>
-      <text id="ch-4" class="col-hdr" x="716" y="22">4 · TŁUMACZ GEMINI</text>
-      <text id="ch-5" class="col-hdr" x="920" y="22">5 · CZŁOWIEK (HITL)</text>
+      <!-- Nagłówki 5 kolumn z podświetlanym tłem dla aktualnie zaznaczonego etapu -->
+      <rect id="ch-bg-1" class="hdr-pill-bg" x="10" y="7" width="186" height="22" rx="11"/>
+      <rect id="ch-bg-2" class="hdr-pill-bg" x="228" y="7" width="202" height="22" rx="11"/>
+      <rect id="ch-bg-3" class="hdr-pill-bg" x="460" y="7" width="218" height="22" rx="11"/>
+      <rect id="ch-bg-4" class="hdr-pill-bg" x="710" y="7" width="172" height="22" rx="11"/>
+      <rect id="ch-bg-5" class="hdr-pill-bg" x="914" y="7" width="228" height="22" rx="11"/>
+      <text id="ch-1" class="col-hdr" x="103" y="22" text-anchor="middle">1 · ŚWIAT I DANE</text>
+      <text id="ch-2" class="col-hdr" x="329" y="22" text-anchor="middle">2 · 3 EKSPERTÓW AI</text>
+      <text id="ch-3" class="col-hdr" x="569" y="22" text-anchor="middle">3 · WAGA + TARCZA</text>
+      <text id="ch-4" class="col-hdr" x="796" y="22" text-anchor="middle">4 · TŁUMACZ GEMINI</text>
+      <text id="ch-5" class="col-hdr" x="1028" y="22" text-anchor="middle">5 · CZŁOWIEK (HITL)</text>
 
       <!-- Wszystkie strumienie są stale podświetlone i animowane naraz -->
       <path id="sp-1a-2a" class="stream-path" data-kind="chart" d="M 190 98 C 212 98, 212 98, 232 98"/>
@@ -593,7 +760,7 @@ def build_general_pictorial_flow_html() -> str:
         <text x="1077" y="253" text-anchor="middle" class="mono" fill="#9E0B24">✕ Odrzuć</text>
 
         <!-- Kłódka Read-Only + Raport e-mail (wyśrodkowane z dużym zapasem marginesu!) -->
-        <rect x="934" y="276" width="188" height="82" fill="#111111"/>
+        <rect x="934" y="276" width="188" height="82" fill="#111111" class="readonly-dark-box"/>
         <rect x="934" y="276" width="5" height="82" fill="#D48806"/>
         <g transform="translate(949, 289)">
           <path d="M 4 8 V 5 A 4 4 0 0 1 12 5 V 8" fill="none" stroke="#D48806" stroke-width="1.8"/>
@@ -638,6 +805,9 @@ def build_general_pictorial_flow_html() -> str:
   const btnResetOverview = document.getElementById('btn-reset-overview');
   const stages = [1, 2, 3, 4, 5].map(n => document.getElementById('stg-' + n));
   const hdrs = [1, 2, 3, 4, 5].map(n => document.getElementById('ch-' + n));
+  const hdrBgs = [1, 2, 3, 4, 5].map(n => document.getElementById('ch-bg-' + n));
+  const svgEl = document.getElementById('pic-svg');
+  const stagePills = Array.from(document.querySelectorAll('.stage-pill'));
   const paths = Array.from(document.querySelectorAll('.stream-path'));
   const pLayer = document.getElementById('particles-layer');
 
@@ -690,8 +860,14 @@ def build_general_pictorial_flow_html() -> str:
     pill.textContent = sc.badge;
     pill.style.background = sc.badge_color;
 
+    svgEl.classList.toggle('has-selection', selectedStage !== null);
     stages.forEach((g, idx) => g.classList.toggle('selected', selectedStage === (idx + 1)));
     hdrs.forEach((h, idx) => h.classList.toggle('selected-hdr', selectedStage === (idx + 1)));
+    hdrBgs.forEach((b, idx) => b && b.classList.toggle('active', selectedStage === (idx + 1)));
+    stagePills.forEach(p => {{
+      const v = Number(p.dataset.pick);
+      p.classList.toggle('active-pill', (selectedStage === null && v === 0) || (selectedStage === v));
+    }});
 
     if (selectedStage === null) {{
       document.getElementById('ex-kicker').textContent = sc.overview_kicker;
@@ -797,6 +973,11 @@ def build_general_pictorial_flow_html() -> str:
     selectedStage = (selectedStage === idx + 1) ? null : (idx + 1);
     renderExplainPanel();
   }}));
+  stagePills.forEach(p => p.addEventListener('click', () => {{
+    const v = Number(p.dataset.pick);
+    selectedStage = v === 0 ? null : v;
+    renderExplainPanel();
+  }}));
 
   function tick(now) {{
     const dt = now - lastTs;
@@ -825,6 +1006,7 @@ def build_general_pictorial_flow_html() -> str:
 </script>
 </body>
 </html>"""
+    return _apply_dark_mode_to_flow_html(html_doc) if dark_mode else html_doc
 
 
 # ==============================================================================
@@ -923,7 +1105,7 @@ def _why_decision_human_pl(data: dict[str, Any]) -> str:
     )
 
 
-def build_architecture_flow_html(flow_data: dict[str, Any]) -> str:
+def build_architecture_flow_html(flow_data: dict[str, Any], dark_mode: bool = False) -> str:
     """
     Generuje samodzielny, responsywny dokument HTML + SVG + JS z płynną animacją przepływu danych
     między 5 etapami systemu wieloagentowego na żywych danych dla wybranego aktywa.
@@ -1049,7 +1231,7 @@ def build_architecture_flow_html(flow_data: dict[str, Any]) -> str:
     bar_sent_w = max(18, int(round(1.62 * w_sent)))
     bar_fg_w = max(12, int(round(1.62 * w_fg)))
 
-    return f"""<!DOCTYPE html>
+    html_doc = f"""<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
@@ -1058,15 +1240,17 @@ def build_architecture_flow_html(flow_data: dict[str, Any]) -> str:
   body {{
     margin: 0;
     padding: 4px 2px 10px 2px;
-    background: #F8F8F5;
+    background: #ECEAE2;
     font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-    color: #0A0A0A;
+    color: #1D1F23;
   }}
   .flow-shell {{
-    background: #FFFFFF;
-    border: 1px solid #111111;
-    border-top: 4px solid #D48806;
+    background: #F5F4EE;
+    border: 1px solid rgba(29, 31, 35, 0.16);
+    border-top: 4px solid #C27D0E;
+    border-radius: 14px;
     padding: 14px 16px 16px 16px;
+    box-shadow: 0 6px 20px rgba(29, 31, 35, 0.05);
   }}
   .flow-toolbar {{
     display: flex;
@@ -1076,7 +1260,7 @@ def build_architecture_flow_html(flow_data: dict[str, Any]) -> str:
     gap: 8px;
     padding-bottom: 12px;
     margin-bottom: 12px;
-    border-bottom: 1px solid #DCDCD4;
+    border-bottom: 1px solid rgba(29, 31, 35, 0.12);
   }}
   .flow-btn-group {{
     display: flex;
@@ -1086,32 +1270,40 @@ def build_architecture_flow_html(flow_data: dict[str, Any]) -> str:
   }}
   .f-btn {{
     appearance: none;
-    border: 1px solid #111111;
-    background: #FFFFFF;
-    color: #18181B;
+    border: 1px solid rgba(29, 31, 35, 0.20);
+    border-radius: 9px;
+    background: #F5F4EE;
+    color: #1D1F23;
     font-family: inherit;
     font-size: 12px;
     font-weight: 700;
     padding: 6px 11px;
     cursor: pointer;
-    box-shadow: 2px 2px 0 #111111;
-    transition: transform 0.08s ease, background 0.12s ease;
+    box-shadow: 0 2px 6px rgba(29, 31, 35, 0.07);
+    transition: transform 0.08s ease, background 0.14s ease, box-shadow 0.14s ease;
   }}
-  .f-btn:hover {{ background: #EFEFEA; transform: translate(-1px, -1px); }}
-  .f-btn.primary {{ background: #111111; color: #FFFFFF; border-left: 4px solid #D48806; }}
-  .f-btn.primary:hover {{ background: #27272A; }}
-  .f-btn.step-active {{ background: #D48806; color: #FFFFFF; border-color: #111111; }}
+  .f-btn:hover {{ background: #EAE7DE; transform: translateY(-1px); }}
+  .f-btn.primary {{ background: #23262B; color: #F5F4EE; border-left: 4px solid #C27D0E; }}
+  .f-btn.primary:hover {{ background: #353941; }}
+  .f-btn.step-active {{
+    background: #C27D0E;
+    color: #FFFFFF;
+    border-color: #915906;
+    box-shadow: 0 0 0 3px rgba(194, 125, 14, 0.28), 0 4px 12px rgba(194, 125, 14, 0.25);
+    transform: translateY(-1px);
+  }}
   .flow-hint {{
     font-family: "JetBrains Mono", Consolas, monospace;
     font-size: 11px;
-    color: #3F3F46;
+    color: #5B6068;
     font-weight: 600;
   }}
   .svg-wrap {{
     width: 100%;
     overflow-x: auto;
-    background: #F8F8F5;
-    border: 1px solid #C9C9C2;
+    background: #ECEAE1;
+    border: 1px solid rgba(29, 31, 35, 0.14);
+    border-radius: 12px;
     padding: 8px 6px;
   }}
   svg#arch-svg {{
@@ -1121,30 +1313,41 @@ def build_architecture_flow_html(flow_data: dict[str, Any]) -> str:
     display: block;
     user-select: none;
   }}
-  .stage-group {{ cursor: pointer; transition: opacity 0.25s ease; }}
-  .stage-group.dim {{ opacity: 0.42; }}
+  @keyframes liveStepPulse {{
+    0%, 100% {{ filter: drop-shadow(0 5px 14px rgba(194, 125, 14, 0.34)); }}
+    50%      {{ filter: drop-shadow(0 8px 24px rgba(194, 125, 14, 0.56)); }}
+  }}
+  .stage-group {{ cursor: pointer; transition: opacity 0.25s ease, filter 0.25s ease; }}
+  .stage-group.dim {{ opacity: 0.34; filter: saturate(0.50); }}
+  .stage-group.past {{ opacity: 0.58; filter: saturate(0.75); }}
+  .stage-group.active {{ opacity: 1 !important; filter: none !important; }}
   .stage-group.active .node-box {{
-    stroke: #D48806;
-    stroke-width: 2.6;
-    filter: drop-shadow(3px 3px 0px rgba(212, 136, 6, 0.35));
+    fill: #FFF7E0 !important;
+    stroke: #C27D0E !important;
+    stroke-width: 3.6 !important;
+    animation: liveStepPulse 2.0s ease-in-out infinite;
   }}
   .node-box {{
-    fill: #FFFFFF;
-    stroke: #111111;
+    fill: #F8F7F2;
+    stroke: rgba(29, 31, 35, 0.34);
     stroke-width: 1.4;
-    transition: stroke 0.2s ease, stroke-width 0.2s ease;
+    rx: 6;
+    transition: stroke 0.2s ease, stroke-width 0.2s ease, fill 0.2s ease;
   }}
   .stage-hdr {{
     font-family: "JetBrains Mono", Consolas, monospace;
     font-size: 10.5px;
     font-weight: 800;
-    fill: #3F3F46;
+    fill: #4E535B;
     letter-spacing: 0.08em;
     text-transform: uppercase;
+    transition: fill 0.2s ease;
   }}
-  .stage-hdr.active-hdr {{ fill: #A66A00; }}
-  .n-title {{ font-size: 12.5px; font-weight: 800; fill: #0A0A0A; }}
-  .n-sub {{ font-size: 10.5px; fill: #3F3F46; }}
+  .stage-hdr.active-hdr {{ fill: #FFFFFF !important; }}
+  .stage-hdr-bg {{ opacity: 0; fill: #C27D0E; transition: opacity 0.22s ease; }}
+  .stage-hdr-bg.active {{ opacity: 1; }}
+  .n-title {{ font-size: 12.5px; font-weight: 800; fill: #1D1F23; }}
+  .n-sub {{ font-size: 10.5px; fill: #4E535B; }}
   .n-mono {{ font-family: "JetBrains Mono", Consolas, monospace; font-size: 11px; font-weight: 800; }}
   .pipe {{
     fill: none;
@@ -1157,9 +1360,10 @@ def build_architecture_flow_html(flow_data: dict[str, Any]) -> str:
   .pipe.lit-red {{ stroke: #C41230; stroke-width: 2.8; stroke-dasharray: none; }}
   .story-panel {{
     margin-top: 13px;
-    background: #FFFFFF;
-    border: 1px solid #111111;
-    border-left: 6px solid #D48806;
+    background: #F8F7F2;
+    border: 1px solid rgba(29, 31, 35, 0.16);
+    border-left: 6px solid #C27D0E;
+    border-radius: 12px;
     padding: 13px 16px;
   }}
   .story-top {{
@@ -1225,11 +1429,16 @@ def build_architecture_flow_html(flow_data: dict[str, Any]) -> str:
         </marker>
       </defs>
 
-      <text id="hdr-1" class="stage-hdr active-hdr" x="18" y="24">1 · ŹRÓDŁA DANYCH</text>
-      <text id="hdr-2" class="stage-hdr" x="236" y="24">2 · 3 MODELE OCENY</text>
-      <text id="hdr-3" class="stage-hdr" x="470" y="24">3 · MATRYCA + BLOKADA</text>
-      <text id="hdr-4" class="stage-hdr" x="712" y="24">4 · TŁUMACZ AI</text>
-      <text id="hdr-5" class="stage-hdr" x="914" y="24">5 · DECYZJA HITL</text>
+      <rect id="hdr-bg-1" class="stage-hdr-bg active" x="12" y="9" width="186" height="22" rx="11"/>
+      <rect id="hdr-bg-2" class="stage-hdr-bg" x="230" y="9" width="200" height="22" rx="11"/>
+      <rect id="hdr-bg-3" class="stage-hdr-bg" x="464" y="9" width="206" height="22" rx="11"/>
+      <rect id="hdr-bg-4" class="stage-hdr-bg" x="706" y="9" width="170" height="22" rx="11"/>
+      <rect id="hdr-bg-5" class="stage-hdr-bg" x="908" y="9" width="230" height="22" rx="11"/>
+      <text id="hdr-1" class="stage-hdr active-hdr" x="105" y="24" text-anchor="middle">1 · ŹRÓDŁA DANYCH</text>
+      <text id="hdr-2" class="stage-hdr" x="330" y="24" text-anchor="middle">2 · 3 MODELE OCENY</text>
+      <text id="hdr-3" class="stage-hdr" x="567" y="24" text-anchor="middle">3 · MATRYCA + BLOKADA</text>
+      <text id="hdr-4" class="stage-hdr" x="791" y="24" text-anchor="middle">4 · TŁUMACZ AI</text>
+      <text id="hdr-5" class="stage-hdr" x="1023" y="24" text-anchor="middle">5 · DECYZJA HITL</text>
 
       <path id="p-1a-2a" class="pipe" data-from="1" data-to="2" d="M 192 92 C 214 92, 214 92, 234 92" marker-end="url(#arr-gray)"/>
       <path id="p-1b-2b" class="pipe" data-from="1" data-to="2" d="M 192 204 C 214 204, 214 204, 234 204" marker-end="url(#arr-gray)"/>
@@ -1348,7 +1557,7 @@ def build_architecture_flow_html(flow_data: dict[str, Any]) -> str:
         <rect x="928" y="215" width="190" height="8" fill="#EFEFEA" stroke="#C9C9C2" stroke-width="1"/>
         <rect x="928" y="215" width="{max(12, int(round(1.9 * confidence_pct)))}" height="8" fill="{action_color}"/>
 
-        <rect x="928" y="239" width="190" height="70" fill="#111111"/>
+        <rect x="928" y="239" width="190" height="70" fill="#111111" class="readonly-dark-box"/>
         <rect x="928" y="239" width="5" height="70" fill="#D48806"/>
         <text x="943" y="259" fill="#D48806" style="font-family:JetBrains Mono,Consolas,monospace;font-size:10px;font-weight:800;letter-spacing:0.06em;">HUMAN-IN-THE-LOOP</text>
         <text x="943" y="279" fill="#FFFFFF" style="font-size:11px;font-weight:700;">AI doradza — Ty decydujesz</text>
@@ -1411,9 +1620,14 @@ def build_architecture_flow_html(flow_data: dict[str, Any]) -> str:
     stageGroups.forEach((g, idx) => {{
       const s = idx + 1;
       g.classList.toggle('active', s === stepNum);
+      g.classList.toggle('past', s < stepNum);
       g.classList.toggle('dim', s > stepNum);
     }});
     stageHdrs.forEach((h, idx) => h.classList.toggle('active-hdr', (idx + 1) === stepNum));
+    [1, 2, 3, 4, 5].forEach(n => {{
+      const bg = document.getElementById('hdr-bg-' + n);
+      if (bg) bg.classList.toggle('active', n === stepNum);
+    }});
     pipes.forEach(p => {{
       const f = Number(p.dataset.from);
       const t = Number(p.dataset.to);
@@ -1480,15 +1694,12 @@ def build_architecture_flow_html(flow_data: dict[str, Any]) -> str:
 </script>
 </body>
 </html>"""
+    return _apply_dark_mode_to_flow_html(html_doc) if dark_mode else html_doc
 
 
 def render_architecture_flow_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None) -> None:
     """Zakładka edukacyjno-wizualizacyjna: wybór między obrazkowym Modelem Ogólnym a podglądem na żywych danych."""
-    render_html_safe(
-        '<div class="section-title">Jak modele AI podejmują decyzję?</div>'
-        '<div class="section-caption">Wybierz obrazkowy <strong>Model ogólny</strong>, aby szybko zrozumieć działanie całego systemu, '
-        'albo przełącz na <strong>Analizę na żywych danych</strong> dla wybranej kryptowaluty.</div>'
-    )
+    render_html_safe('<div class="section-title">Działanie Systemu — jak modele AI podejmują decyzję?</div>')
 
     view_mode = st.radio(
         "Tryb wizualizacji",
@@ -1503,7 +1714,7 @@ def render_architecture_flow_tab(db: DatabaseManager, cycle: AnalysisCycleResult
     )
 
     if view_mode.startswith("Model ogólny"):
-        components.html(build_general_pictorial_flow_html(), height=740, scrolling=False)
+        components.html(build_general_pictorial_flow_html(dark_mode=False), height=780, scrolling=False)
     else:
         if cycle is None or not cycle.recommendations:
             st.info("Uruchom analizę rynku w panelu bocznym, aby zasilić podgląd bieżącymi danymi z portfela.")
@@ -1553,9 +1764,9 @@ def render_architecture_flow_tab(db: DatabaseManager, cycle: AnalysisCycleResult
             render_html_safe(
                 f'<div class="crypto-inline-hdr" style="margin:0;">'
                 f'{render_crypto_icon_img(rec.symbol, size=24)}'
-                f'<span style="font-size:1.0rem;font-weight:900;color:#0A0A0A;">{html_lib.escape(rec.symbol)}</span>'
-                f'<span style="font-size:0.86rem;color:#3F3F46;font-weight:600;">{scope_lbl} · Aktywny silnik NLP: '
-                f'<strong style="color:#0A0A0A;">{html_lib.escape(_engine_human_label(cycle.nlp_engine))}</strong></span>'
+                f'<span style="font-size:1.0rem;font-weight:900;color:var(--sw-ink);">{html_lib.escape(rec.symbol)}</span>'
+                f'<span style="font-size:0.86rem;color:var(--sw-muted);font-weight:600;">{scope_lbl} · Aktywny silnik NLP: '
+                f'<strong style="color:var(--sw-ink);">{html_lib.escape(_engine_human_label(cycle.nlp_engine))}</strong></span>'
                 f'</div>'
             )
 
@@ -1603,16 +1814,16 @@ def render_architecture_flow_tab(db: DatabaseManager, cycle: AnalysisCycleResult
             "unrealized_pnl_pct": holding.unrealized_pnl_pct if holding else None,
         }
 
-        components.html(build_architecture_flow_html(flow_data), height=665, scrolling=False)
+        components.html(build_architecture_flow_html(flow_data, dark_mode=is_dark_theme()), height=665, scrolling=False)
 
     # 3 zwięzłe karty podsumowujące dla nietechnicznego odbiorcy
     st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
     e1, e2, e3 = st.columns(3, gap="medium")
     with e1:
         render_html_safe(
-            '<div style="background:#FFFFFF;border:1px solid #C9C9C2;border-top:3px solid #111111;padding:13px 15px;height:100%;">'
-            '<div style="font-size:0.74rem;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:#3F3F46;margin-bottom:5px;">1. Dlaczego aż 3 modele?</div>'
-            '<div style="font-size:0.86rem;line-height:1.52;color:#18181B;">'
+            '<div style="background:var(--sw-surface);backdrop-filter:blur(16px);border:1px solid var(--sw-hair);border-top:3px solid var(--sw-ink);border-radius:13px;box-shadow:var(--sw-glass-shadow);padding:13px 15px;height:100%;">'
+            '<div style="font-size:0.74rem;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:var(--sw-muted);margin-bottom:5px;">1. Dlaczego aż 3 modele?</div>'
+            '<div style="font-size:0.86rem;line-height:1.52;color:var(--sw-body);">'
             'Sam wykres reaguje dopiero wtedy, gdy cena już spadła. Same wiadomości bywają pełne szumu i paniki. '
             'Połączenie <strong>matematyki (OHLC)</strong>, <strong>czytania newsów (FinBERT / Gemini)</strong> '
             'i <strong>indeksu geopolityki (GPR)</strong> ogranicza fałszywe sygnały.'
@@ -1620,9 +1831,9 @@ def render_architecture_flow_tab(db: DatabaseManager, cycle: AnalysisCycleResult
         )
     with e2:
         render_html_safe(
-            '<div style="background:#FFFFFF;border:1px solid #C9C9C2;border-top:3px solid #C41230;padding:13px 15px;height:100%;">'
-            '<div style="font-size:0.74rem;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:#9E0B24;margin-bottom:5px;">2. Czym jest Blokada Ochronna?</div>'
-            '<div style="font-size:0.86rem;line-height:1.52;color:#18181B;">'
+            '<div style="background:var(--sw-surface);backdrop-filter:blur(16px);border:1px solid var(--sw-hair);border-top:3px solid var(--sw-red);border-radius:13px;box-shadow:var(--sw-glass-shadow);padding:13px 15px;height:100%;">'
+            '<div style="font-size:0.74rem;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:var(--sw-red);margin-bottom:5px;">2. Czym jest Blokada Ochronna?</div>'
+            '<div style="font-size:0.86rem;line-height:1.52;color:var(--sw-body);">'
             'To automatyczny hamulec bezpieczeństwa. Jeśli wykres wygląda jeszcze na wzrostowy, ale nagle wybucha kryzys '
             'lub fala bardzo złych informacji, system <strong>zatrzymuje sygnał KUP</strong> i ostrzega przed stratą, '
             'zanim zareagują powolne średnie kroczące.'
@@ -1630,9 +1841,9 @@ def render_architecture_flow_tab(db: DatabaseManager, cycle: AnalysisCycleResult
         )
     with e3:
         render_html_safe(
-            '<div style="background:#FFFFFF;border:1px solid #C9C9C2;border-top:3px solid #D48806;padding:13px 15px;height:100%;">'
-            '<div style="font-size:0.74rem;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:#A66A00;margin-bottom:5px;">3. Dlaczego decyduje człowiek?</div>'
-            '<div style="font-size:0.86rem;line-height:1.52;color:#18181B;">'
+            '<div style="background:var(--sw-surface);backdrop-filter:blur(16px);border:1px solid var(--sw-hair);border-top:3px solid var(--sw-gold);border-radius:13px;box-shadow:var(--sw-glass-shadow);padding:13px 15px;height:100%;">'
+            '<div style="font-size:0.74rem;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:var(--sw-gold-ink);margin-bottom:5px;">3. Dlaczego decyduje człowiek?</div>'
+            '<div style="font-size:0.86rem;line-height:1.52;color:var(--sw-body);">'
             'Aplikacja nie ma dostępu do Twoich kluczy prywatnych ani giełdy (tryb <strong>Read-Only</strong>). '
             'AI wykonuje ciężką pracę analityczną i przedstawia przejrzyste argumenty, ale ostateczne '
             '<em>Zatwierdź / Odrzuć</em> zawsze należy do Ciebie (<strong>Human-in-the-Loop</strong>).'

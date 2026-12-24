@@ -18,13 +18,14 @@ from config import get_reddit_credentials, get_x_bearer_token
 from core.models import NewsItem
 from database.db_manager import DatabaseManager
 from modules.cognitive import PortfolioQAAssistant
-from ui.ai_summary_box import render_ai_summary_panel
+from ui.ai_summary_box import register_news_feed_summary, render_ai_summary_panel
 from ui.crypto_icons import render_crypto_icon_img
 from ui.styles import (
     FEAR_GREED_LABELS_PL,
     apply_chart_theme,
     get_help_short,
     get_help_text,
+    is_dark_theme,
     render_help_popover,
     render_html_safe,
     render_kpi_card,
@@ -93,67 +94,58 @@ def _render_news_brief(items: list[NewsItem], feed_key: str, feed_label: str) ->
     hl_lines = []
     if top_pos.gpr_adjusted_score > 0.05:
         hl_lines.append(
-            f'<div><strong style="color:#075C2E;">▲ Najsilniejszy impuls (+{top_pos.gpr_adjusted_score:.2f}):</strong> '
+            f'<div><strong style="color:var(--sw-green);">▲ Najsilniejszy impuls (+{top_pos.gpr_adjusted_score:.2f}):</strong> '
             f'{html.escape(_clean_plain_text(top_pos.title)[:130])} '
-            f'<span style="color:#3F3F46;">({html.escape(top_pos.source)})</span></div>'
+            f'<span style="color:var(--sw-muted);">({html.escape(top_pos.source)})</span></div>'
         )
     if top_neg.gpr_adjusted_score < -0.05:
         hl_lines.append(
-            f'<div><strong style="color:#C41230;">▼ Główny sygnał ryzyka ({top_neg.gpr_adjusted_score:+.2f}):</strong> '
+            f'<div><strong style="color:var(--sw-red);">▼ Główny sygnał ryzyka ({top_neg.gpr_adjusted_score:+.2f}):</strong> '
             f'{html.escape(_clean_plain_text(top_neg.title)[:130])} '
-            f'<span style="color:#3F3F46;">({html.escape(top_neg.source)})</span></div>'
+            f'<span style="color:var(--sw-muted);">({html.escape(top_neg.source)})</span></div>'
         )
     if top_tags_html:
-        hl_lines.append(f'<div style="margin-top:6px;display:flex;flex-wrap:wrap;align-items:center;gap:5px;"><strong style="font-size:0.74rem;text-transform:uppercase;letter-spacing:0.05em;">Najczęstsze tematy:</strong> {top_tags_html}</div>')
+        hl_lines.append(f'<div style="margin-top:6px;display:flex;flex-wrap:wrap;align-items:center;gap:5px;"><strong style="font-size:0.74rem;text-transform:uppercase;letter-spacing:0.05em;color:var(--sw-ink);">Najczęstsze tematy:</strong> {top_tags_html}</div>')
 
-    geo_stat_html = f'<span style="color:#9E0B24;">Geo: {geo_n}</span>' if geo_n else ""
-    c_brief, c_ai = st.columns([4.1, 1.15], vertical_alignment="top")
-    with c_brief:
-        render_html_safe(
-            f'<div class="news-brief">'
-            f'<div class="news-brief-top">'
-            f'<span class="news-brief-title">Mini-podsumowanie · {html.escape(feed_label)} ({len(items)})</span>'
-            f'<span class="news-brief-stats">'
-            f'<span style="color:#075C2E;">+{pos_n} poz.</span>'
-            f'<span style="color:#3F3F46;">{neu_n} neutr.</span>'
-            f'<span style="color:#C41230;">-{neg_n} neg.</span>'
-            f'<span style="color:{nlp_col};">Śr. NLP: {avg_nlp:+.2f}</span>'
-            f'{geo_stat_html}'
-            f'</span>'
-            f'</div>'
-            f'<div class="news-brief-highlights">{"".join(hl_lines)}</div>'
-            f'</div>'
-        )
-    with c_ai:
-        if st.button(
-            "Streszczenie AI",
-            icon=":material/auto_awesome:",
-            type="primary",
-            width="stretch",
-            key=f"ai_brief_{feed_key}",
-            help="Wygeneruj 3–4 punktowe streszczenie bieżących nagłówków po polsku (Gemini 2.5 Flash).",
-        ):
-            with st.spinner("Synteza bieżących nagłówków..."):
-                summary_txt, src_lbl = PortfolioQAAssistant().summarize_news_feed(items, feed_label=feed_label)
-                st.session_state[f"news_ai_summary_{feed_key}"] = (summary_txt, src_lbl)
-
-    saved_ai = st.session_state.get(f"news_ai_summary_{feed_key}")
-    if saved_ai:
-        txt, src = saved_ai
-        with st.expander(f"Streszczenie AI — {feed_label} ({src})", expanded=True, icon=":material/auto_awesome:"):
-            st.markdown(txt)
+    geo_stat_html = f'<span style="color:var(--sw-red);">Geo: {geo_n}</span>' if geo_n else ""
+    nlp_var_col = "var(--sw-green)" if avg_nlp > 0.05 else ("var(--sw-red)" if avg_nlp < -0.05 else "var(--sw-muted)")
+    render_html_safe(
+        f'<div class="news-brief">'
+        f'<div class="news-brief-top">'
+        f'<span class="news-brief-title">Mini-podsumowanie · {html.escape(feed_label)} ({len(items)})</span>'
+        f'<span class="news-brief-stats">'
+        f'<span style="color:var(--sw-green);">+{pos_n} poz.</span>'
+        f'<span style="color:var(--sw-muted);">{neu_n} neutr.</span>'
+        f'<span style="color:var(--sw-red);">-{neg_n} neg.</span>'
+        f'<span style="color:{nlp_var_col};">Śr. NLP: {avg_nlp:+.2f}</span>'
+        f'{geo_stat_html}'
+        f'</span>'
+        f'</div>'
+        f'<div class="news-brief-highlights">{"".join(hl_lines)}</div>'
+        f'</div>'
+    )
+    register_news_feed_summary(
+        feed_key=feed_key,
+        feed_label=feed_label,
+        items=items,
+        teaser=(
+            f"Synteza {len(items)} bieżących wiadomości z sekcji „{feed_label}” "
+            f"(+{pos_n} poz., {neu_n} neutr., -{neg_n} neg., śr. NLP {avg_nlp:+.2f}) i ich możliwy wpływ na rynek."
+        ),
+    )
 
 
 def _render_feed_cards(items: list[NewsItem], is_social_feed: bool = False) -> None:
     """Renderuje wyraźne 3-strefowe karty wiadomości/social z rozwijanym podglądem (<details>) bez przeładowania."""
+    dark = is_dark_theme()
     cards_markup: list[str] = []
     for item in items:
         if item.sentiment_label == "POSITIVE":
-            s_col, s_bg, s_lbl = "#075C2E", "rgba(10, 122, 62, 0.12)", "POZYTYWNY"
+            s_col, s_bg, s_lbl = ("#6EE7B7", "rgba(16, 185, 129, 0.18)", "POZYTYWNY") if dark else ("#075C2E", "rgba(10, 122, 62, 0.12)", "POZYTYWNY")
         elif item.sentiment_label == "NEGATIVE":
-            s_col, s_bg, s_lbl = "#9E0B24", "rgba(196, 18, 48, 0.11)", "NEGATYWNY"
+            s_col, s_bg, s_lbl = ("#FDA4AF", "rgba(244, 63, 94, 0.18)", "NEGATYWNY") if dark else ("#9E0B24", "rgba(196, 18, 48, 0.11)", "NEGATYWNY")
         else:
-            s_col, s_bg, s_lbl = "#3F3F46", "#EFEFEA", "NEUTRALNY"
+            s_col, s_bg, s_lbl = ("#CBD5E1", "rgba(255, 255, 255, 0.08)", "NEUTRALNY") if dark else ("#3F3F46", "#EFEFEA", "NEUTRALNY")
 
         geo_badge = '<span class="pill pill-override">GEOPOLITYKA</span>' if item.is_geopolitical else ""
         pub_str = item.published_at[:16].replace("T", " ")
@@ -206,19 +198,23 @@ def _render_feed_cards(items: list[NewsItem], is_social_feed: bool = False) -> N
             platform = _social_platform_of(item)
             if platform == "Bluesky":
                 author = item.source.replace("Bluesky/", "")
-                border_style = "border-left: 4px solid #0066CC;"
-                meta_prefix = f'<span class="news-source" style="color:#0066CC;">Bluesky · {html.escape(author)}</span>'
+                p_col = "#38BDF8" if dark else "#0066CC"
+                border_style = f"border-left: 4px solid {p_col};"
+                meta_prefix = f'<span class="news-source" style="color:{p_col};">Bluesky · {html.escape(author)}</span>'
             elif platform == "Mastodon":
                 author = item.source.replace("Mastodon/", "")
-                border_style = "border-left: 4px solid #4B4DED;"
-                meta_prefix = f'<span class="news-source" style="color:#4B4DED;">Mastodon · {html.escape(author)}</span>'
+                p_col = "#A5B4FC" if dark else "#4B4DED"
+                border_style = f"border-left: 4px solid {p_col};"
+                meta_prefix = f'<span class="news-source" style="color:{p_col};">Mastodon · {html.escape(author)}</span>'
             elif platform == "Reddit":
                 author = item.source.replace("Reddit/", "")
-                border_style = "border-left: 4px solid #C43800;"
-                meta_prefix = f'<span class="news-source" style="color:#C43800;">Reddit · {html.escape(author)}</span>'
+                p_col = "#FB923C" if dark else "#C43800"
+                border_style = f"border-left: 4px solid {p_col};"
+                meta_prefix = f'<span class="news-source" style="color:{p_col};">Reddit · {html.escape(author)}</span>'
             else:
                 author = item.source.replace("X/", "")
-                border_style = "border-left: 4px solid #111111;"
+                p_col = "#E2E8F0" if dark else "#111111"
+                border_style = f"border-left: 4px solid {p_col};"
                 meta_prefix = f'<span class="news-source">𝕏 · {html.escape(author)}</span>'
         else:
             border_style = f"border-left: 4px solid {s_col};"
@@ -313,11 +309,9 @@ def render_market_radar_tab(db: DatabaseManager, cycle: AnalysisCycleResult | No
         has_x_token = bool(get_x_bearer_token())
         reddit_cid, reddit_csec = get_reddit_credentials()
         has_reddit_oauth = bool(reddit_cid and reddit_csec)
-        reddit_status = "OAuth2 aktywny" if has_reddit_oauth else "wymaga darmowego OAuth2 w .env"
-        x_status = "API aktywne" if has_x_token else "wymaga płatnego X_BEARER_TOKEN w .env"
         st.caption(
             f"Nasłuch na żywo: **Bluesky ({live_bsky})** • **Mastodon ({live_masto})** • "
-            f"**Reddit ({live_reddit} — {reddit_status})** • **X ({live_x} — {x_status})**."
+            f"**Reddit ({live_reddit})** • **X ({live_x})**."
         )
 
         s1, s2, s3 = st.columns([1.2, 1.2, 0.9])

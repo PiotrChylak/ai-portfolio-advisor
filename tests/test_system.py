@@ -52,11 +52,18 @@ from wallet.connector import WalletConnector
 class TestMultiAgentPortfolioSystem(unittest.TestCase):
 
     def setUp(self) -> None:
+        import modules.cognitive as cog_mod
+
         self.tmpdir = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self.tmpdir.name, "test_agent.db")
         self.db = DatabaseManager(db_path=self.db_path)
+        self._orig_gemini_store = cog_mod._GEMINI_STORE
+        cog_mod._GEMINI_STORE = cog_mod._GeminiCacheAndBudget(db_path=self.db_path)
 
     def tearDown(self) -> None:
+        import modules.cognitive as cog_mod
+
+        cog_mod._GEMINI_STORE = self._orig_gemini_store
         self.tmpdir.cleanup()
 
     def test_analytical_indicators_and_portfolio_risk(self) -> None:
@@ -1098,9 +1105,9 @@ class TestMultiAgentPortfolioSystem(unittest.TestCase):
             self.assertEqual(summary, "OK")
             self.assertIn("bitcoin", rats)
             self.assertTrue(captured_prompts)
-            self.assertIn('"avg_buy_price": 100000.0', captured_prompts[0])
-            self.assertIn('"unrealized_pnl_pct": -22.0', captured_prompts[0])
-            self.assertIn('"sl_tp_trigger": "STOP_LOSS"', captured_prompts[0])
+            self.assertIn('"avg_buy_price":100000.0', captured_prompts[0])
+            self.assertIn('"unrealized_pnl_pct":-22.0', captured_prompts[0])
+            self.assertIn('"sl_tp_trigger":"STOP_LOSS"', captured_prompts[0])
 
     def test_sp500_benchmark_in_single_and_portfolio_backtest(self) -> None:
         from testing.simulator import BacktestSimulator, PortfolioBacktestSimulator
@@ -1615,6 +1622,159 @@ class TestMultiAgentPortfolioSystem(unittest.TestCase):
             )
             self.assertIn("Test t-Studenta", txt_on)
             self.assertIn("Gemini AI", src_on)
+
+    def test_gemini_cache_max_tokens_and_429_cooldown(self) -> None:
+        from unittest.mock import MagicMock, patch
+        import modules.cognitive as cog_mod
+
+        tmp_store = cog_mod._GeminiCacheAndBudget(db_path=os.path.join(self.tmpdir.name, "gem_opt.db"))
+        captured_payloads: list[dict] = []
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            captured_payloads.append({"url": url, "json": json})
+            resp = MagicMock()
+            if "primary-test" in url:
+                resp.status_code = 429
+                resp.headers = {"Retry-After": "90"}
+                return resp
+            resp.status_code = 200
+            resp.json.return_value = {
+                "candidates": [{"content": {"parts": [{"text": "Zwięzła odpowiedź testowa."}]}}],
+                "usageMetadata": {"promptTokenCount": 42, "candidatesTokenCount": 18},
+            }
+            return resp
+
+        with patch.object(cog_mod, "_GEMINI_STORE", tmp_store), patch("requests.post", side_effect=fake_post):
+            txt1, mdl1, err1 = cog_mod.call_gemini_generate_content(
+                prompt="Test prompt",
+                api_key="dummy-key",
+                model_name="primary-test",
+                fallback_models=("fallback-lite",),
+                max_output_tokens=360,
+                cache_key="unit_cache_key_1",
+                cache_ttl_sec=600,
+                task_type="unit_test",
+            )
+            self.assertEqual(err1, "")
+            self.assertEqual(txt1, "Zwięzła odpowiedź testowa.")
+            self.assertEqual(mdl1, "fallback-lite")
+            self.assertTrue(tmp_store.is_model_in_cooldown("primary-test"))
+            self.assertEqual(captured_payloads[-1]["json"]["generationConfig"]["maxOutputTokens"], 360)
+
+            # Drugie wywołanie z tym samym kluczem musi trafić w cache SQLite bez żadnego nowego zapytania HTTP
+            calls_before = len(captured_payloads)
+            txt2, mdl2, err2 = cog_mod.call_gemini_generate_content(
+                prompt="Test prompt",
+                api_key="dummy-key",
+                model_name="primary-test",
+                fallback_models=("fallback-lite",),
+                max_output_tokens=360,
+                cache_key="unit_cache_key_1",
+                cache_ttl_sec=600,
+                task_type="unit_test",
+            )
+            self.assertEqual(err2, "")
+            self.assertEqual(txt2, "Zwięzła odpowiedź testowa.")
+            self.assertIn("cache", mdl2)
+            self.assertEqual(len(captured_payloads), calls_before)
+            stats = tmp_store.get_usage_stats()
+            self.assertEqual(stats["requests_today"], 1)
+            self.assertEqual(stats["cache_hits_today"], 1)
+            self.assertEqual(stats["prompt_tokens_today"], 42)
+            self.assertEqual(stats["output_tokens_today"], 18)
+
+    def test_reports_fallback_summary_and_smtp_validation(self) -> None:
+        from unittest.mock import patch
+        import streamlit as st
+        import modules.cognitive as cog_mod
+        from modules.notifier import EmailSMTPChannel
+        from ui.ai_summary_box import clear_active_page_ai_summaries, ensure_fallback_page_summary
+
+        # Regresja: otwarcie zakładki Raporty nie może rzucić AttributeError (get_decision_logs)
+        clear_active_page_ai_summaries()
+        ensure_fallback_page_summary("reports", self.db, None)
+        reg = st.session_state.get("_active_page_ai_summaries") or []
+        self.assertEqual(len(reg), 1)
+        self.assertEqual(reg[0]["module_key"], "reports_hitl")
+
+        # Walidacja formatu adresu e-mail (ochrona przed CRLF / błędnym odbiorcą na Cloud Run)
+        bad_ch = EmailSMTPChannel(
+            host="smtp.gmail.com", port=587, user="sender@example.com", password="secret",
+            sender="sender@example.com", recipient="zly-adres\r\nBcc:evil@x.com",
+        )
+        ok_bad, msg_bad = bad_ch.send_report("Test", "<b>Hi</b>", "Hi")
+        self.assertFalse(ok_bad)
+        self.assertIn("Nieprawidłowy format", msg_bad)
+
+        # Dzienny limit wysyłek SMTP po stronie serwera
+        tmp_store = cog_mod._GeminiCacheAndBudget(db_path=os.path.join(self.tmpdir.name, "smtp_lim.db"))
+        with patch.object(cog_mod, "_GEMINI_STORE", tmp_store):
+            ok1, _ = tmp_store.check_and_record_smtp_send(limit_per_day=1)
+            ok2, err2 = tmp_store.check_and_record_smtp_send(limit_per_day=1)
+            self.assertTrue(ok1)
+            self.assertFalse(ok2)
+            self.assertIn("dzienny limit", err2)
+
+    def test_audit_critical_fixes_ripemd160_fg_order_and_nan_safety(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from agents.scraper import FearGreedProvider
+        from core.models import CognitiveSignals, TechnicalSignals
+        from modules.analytical import AnalyticalEngine, compute_var_metrics
+        from modules.decision_matrix import DecisionEngine
+        from wallet.btc_hd import _ripemd160_pure
+
+        # 1. Czysto pythonowy RIPEMD-160 (Cloud Run / OpenSSL 3.0) zgodny z wektorami ISO/RFC
+        self.assertEqual(_ripemd160_pure(b"").hex(), "9c1185a5c5e9fc54612808977ee8f548b2258d31")
+        self.assertEqual(_ripemd160_pure(b"abc").hex(), "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc")
+
+        # 2. FearGreedProvider sortuje dane chronologicznie (rows[-1] = najnowszy odczyt, nie sprzed 30 dni)
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = {
+            "data": [
+                {"timestamp": "1766448000", "value": "10", "value_classification": "Extreme Fear"},  # nowszy
+                {"timestamp": "1763856000", "value": "75", "value_classification": "Greed"},         # starszy
+            ]
+        }
+        with patch("agents.scraper.requests.get", return_value=fake_resp):
+            fg_rows = FearGreedProvider(offline_mode=False).fetch_series(days=30)
+            self.assertEqual(fg_rows[-1]["value"], 10.0)
+            self.assertLess(fg_rows[0]["date_str"], fg_rows[-1]["date_str"])
+
+        # 3. Odporność na all-NaN DataFrame, brak kolumny volume oraz +/-inf w VaR
+        eng = AnalyticalEngine()
+        all_nan_df = pd.DataFrame({"timestamp": pd.date_range("2026-01-01", periods=5, tz="UTC"), "price": [np.nan] * 5})
+        sig_nan = eng.analyze_asset("bitcoin", "BTC", all_nan_df)
+        self.assertEqual(sig_nan.current_price, 0.0)
+        intraday_no_vol = pd.DataFrame({
+            "timestamp": pd.date_range("2026-01-01", periods=24, freq="1h", tz="UTC"),
+            "price": np.linspace(100.0, 105.0, 24),
+        })
+        self.assertGreater(eng.analyze_asset("bitcoin", "BTC", intraday_no_vol).current_price, 0.0)
+        var_inf = compute_var_metrics(pd.Series([0.01, -0.02, np.inf, -np.inf, 0.03, -0.01, 0.02]))
+        self.assertTrue(np.isfinite(var_inf["volatility_annual"]))
+
+        # 4. Monotoniczna Blokada Ochronna podczas szoku GPR (brak martwej strefy dla tech=+0.05) + odporność na NaN
+        dec = DecisionEngine()
+        shock_macro = BehavioralMacroSnapshot(gpr_value=185.0, gpr_ma_30=100.0, gpr_spike_ratio=1.85, gpr_is_elevated=True)
+        neg_cog = CognitiveSignals(coingecko_id="bitcoin", symbol="BTC", raw_sentiment=-0.45, gpr_adjusted_sentiment=-0.45)
+        rec_mid = dec.evaluate_asset(
+            tech=TechnicalSignals(coingecko_id="bitcoin", symbol="BTC", current_price=80000.0, technical_score=0.05),
+            cog=neg_cog,
+            macro=shock_macro,
+            scope="PORTFOLIO",
+        )
+        self.assertTrue(rec_mid.protective_override)
+        self.assertEqual(rec_mid.action, "SPRZEDAJ")
+
+        rec_nan = dec.evaluate_asset(
+            tech=TechnicalSignals(coingecko_id="bitcoin", symbol="BTC", current_price=80000.0, technical_score=float("nan")),
+            cog=CognitiveSignals(coingecko_id="bitcoin", symbol="BTC", raw_sentiment=0.0, gpr_adjusted_sentiment=float("nan")),
+            macro=BehavioralMacroSnapshot(),
+            scope="PORTFOLIO",
+        )
+        self.assertTrue(np.isfinite(rec_nan.combined_score))
+        self.assertTrue(np.isfinite(rec_nan.confidence))
 
 
 if __name__ == "__main__":

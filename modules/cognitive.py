@@ -14,8 +14,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
+import sqlite3
+import threading
 import time
+from collections import deque
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 
@@ -23,12 +28,22 @@ import requests
 
 from config import (
     ASSET_METADATA,
+    DB_PATH,
     FINBERT_ALLOW_DOWNLOAD,
     FINBERT_MODEL_NAME,
     GEMINI_API_KEY,
+    GEMINI_CACHE_TTL_QA_SEC,
+    GEMINI_CACHE_TTL_RATIONALES_SEC,
+    GEMINI_CACHE_TTL_SENTIMENT_SEC,
+    GEMINI_CACHE_TTL_SUMMARY_SEC,
+    GEMINI_DAILY_REQUEST_LIMIT,
+    GEMINI_LITE_MODEL_NAME,
     GEMINI_MODEL_NAME,
+    GEMINI_RPM_LIMIT,
     GPR_SPIKE_THRESHOLD,
     NLP_PROVIDER,
+    SHARED_CACHE_DB_PATH,
+    SMTP_DAILY_LIMIT,
     get_gemini_api_key,
 )
 
@@ -37,6 +52,299 @@ GEMINI_FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
 )
+
+GEMINI_LITE_FALLBACK_MODELS: tuple[str, ...] = (
+    "gemini-3.1-flash-lite",
+    GEMINI_MODEL_NAME,
+)
+
+
+def _compact_data(obj: Any, *, quantize: bool = False) -> Any:
+    """Usuwa puste wartości None i zaokrągla liczby, aby oszczędzać tokeny wejściowe i stabilizować klucze cache."""
+    if isinstance(obj, dict):
+        return {
+            k: _compact_data(v, quantize=quantize)
+            for k, v in obj.items()
+            if v is not None and v != ""
+        }
+    if isinstance(obj, list):
+        return [_compact_data(v, quantize=quantize) for v in obj]
+    if isinstance(obj, bool):
+        return obj
+    if isinstance(obj, float):
+        if math.isnan(obj) or math.isinf(obj):
+            return 0.0
+        if quantize:
+            # Zgrubne kwantyzowanie dla klucza cache (drobne wahania cen o ~0.2% nie kasują cache)
+            if abs(obj) >= 1000:
+                return round(obj, -1)
+            if abs(obj) >= 100:
+                return round(obj, 0)
+            if abs(obj) >= 10:
+                return round(obj, 1)
+            return round(round(obj * 20.0) / 20.0, 2)
+        return round(obj, 2) if abs(obj) >= 1 else round(obj, 4)
+    return obj
+
+
+def _compact_json(obj: Any, *, quantize: bool = False) -> str:
+    """Serializuje JSON bez zbędnych spacji (oszczędność ~15–25% tokenów wejściowych)."""
+    return json.dumps(_compact_data(obj, quantize=quantize), ensure_ascii=False, separators=(",", ":"), sort_keys=quantize)
+
+
+class _GeminiCacheAndBudget:
+    """
+    Współdzielony między sesjami i restartami cache SQLite (L2) + RAM (L1) oraz strażnik limitów
+    darmowego planu Google AI Studio (RPM, limit dzienny, cooldown 429 per model).
+    """
+
+    def __init__(self, db_path: str = SHARED_CACHE_DB_PATH):
+        self.db_path = db_path
+        self._lock = threading.Lock()
+        self._mem_cache: dict[str, tuple[str, str, float]] = {}
+        self._rpm_window: deque[float] = deque()
+        self._model_cooldown_until: dict[str, float] = {}
+        self._initialized = False
+
+    def _connect(self) -> sqlite3.Connection:
+        db_dir = os.path.dirname(os.path.abspath(self.db_path))
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.execute("PRAGMA journal_mode=WAL;")
+        if not self._initialized:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS gemini_response_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    task_type TEXT NOT NULL,
+                    model_name TEXT NOT NULL,
+                    response_text TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    expires_at REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS gemini_usage_daily (
+                    day_utc TEXT PRIMARY KEY,
+                    requests_count INTEGER NOT NULL DEFAULT 0,
+                    cache_hits INTEGER NOT NULL DEFAULT 0,
+                    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS smtp_usage_daily (
+                    day_utc TEXT PRIMARY KEY,
+                    sent_count INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            conn.commit()
+            self._initialized = True
+        return conn
+
+    @staticmethod
+    def _today_utc() -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    def get_cached(self, cache_key: str) -> tuple[str, str] | None:
+        now = time.time()
+        with self._lock:
+            hit = self._mem_cache.get(cache_key)
+            if hit is not None:
+                text, mdl, exp = hit
+                if exp > now:
+                    return text, mdl
+                self._mem_cache.pop(cache_key, None)
+
+            try:
+                with closing(self._connect()) as conn:
+                    row = conn.execute(
+                        "SELECT response_text, model_name, expires_at FROM gemini_response_cache WHERE cache_key = ?",
+                        (cache_key,),
+                    ).fetchone()
+                    if row and float(row[2]) > now:
+                        text, mdl, exp = str(row[0]), str(row[1]), float(row[2])
+                        if len(self._mem_cache) > 512:
+                            self._mem_cache.clear()
+                        self._mem_cache[cache_key] = (text, mdl, exp)
+                        return text, mdl
+            except Exception:
+                return None
+        return None
+
+    def set_cached(self, cache_key: str, task_type: str, model_name: str, response_text: str, ttl_sec: int) -> None:
+        if not cache_key or ttl_sec <= 0 or not response_text:
+            return
+        now = time.time()
+        exp = now + ttl_sec
+        with self._lock:
+            if len(self._mem_cache) > 512:
+                self._mem_cache.clear()
+            self._mem_cache[cache_key] = (response_text, model_name, exp)
+            try:
+                with closing(self._connect()) as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO gemini_response_cache (cache_key, task_type, model_name, response_text, created_at, expires_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(cache_key) DO UPDATE SET
+                            task_type = excluded.task_type,
+                            model_name = excluded.model_name,
+                            response_text = excluded.response_text,
+                            created_at = excluded.created_at,
+                            expires_at = excluded.expires_at
+                        """,
+                        (cache_key, task_type, model_name, response_text, now, exp),
+                    )
+                    # Okresowe czyszczenie wygasłych wpisów (tanie i bez blokowania)
+                    if int(now) % 17 == 0:
+                        conn.execute("DELETE FROM gemini_response_cache WHERE expires_at < ?", (now,))
+                    conn.commit()
+            except Exception:
+                pass
+
+    def record_cache_hit(self) -> None:
+        day = self._today_utc()
+        with self._lock:
+            try:
+                with closing(self._connect()) as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO gemini_usage_daily (day_utc, requests_count, cache_hits, prompt_tokens, output_tokens)
+                        VALUES (?, 0, 1, 0, 0)
+                        ON CONFLICT(day_utc) DO UPDATE SET cache_hits = cache_hits + 1
+                        """,
+                        (day,),
+                    )
+                    conn.commit()
+            except Exception:
+                pass
+
+    def check_and_reserve_budget(self) -> tuple[bool, str]:
+        now = time.time()
+        day = self._today_utc()
+        with self._lock:
+            while self._rpm_window and (now - self._rpm_window[0]) > 60.0:
+                self._rpm_window.popleft()
+            if GEMINI_RPM_LIMIT > 0 and len(self._rpm_window) >= GEMINI_RPM_LIMIT:
+                return False, f"Ochrona limitu darmowego planu ({GEMINI_RPM_LIMIT} zapytań/min) — użyto trybu lokalnego."
+
+            try:
+                with closing(self._connect()) as conn:
+                    row = conn.execute(
+                        "SELECT requests_count FROM gemini_usage_daily WHERE day_utc = ?",
+                        (day,),
+                    ).fetchone()
+                    used_today = int(row[0]) if row else 0
+                    if GEMINI_DAILY_REQUEST_LIMIT > 0 and used_today >= GEMINI_DAILY_REQUEST_LIMIT:
+                        return (
+                            False,
+                            f"Osiągnięto dzienny budżet ochronny API Gemini ({used_today}/{GEMINI_DAILY_REQUEST_LIMIT}) — użyto trybu lokalnego.",
+                        )
+            except Exception:
+                pass
+
+            self._rpm_window.append(now)
+            return True, ""
+
+    def record_request(self, prompt_tokens: int = 0, output_tokens: int = 0) -> None:
+        day = self._today_utc()
+        with self._lock:
+            try:
+                with closing(self._connect()) as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO gemini_usage_daily (day_utc, requests_count, cache_hits, prompt_tokens, output_tokens)
+                        VALUES (?, 1, 0, ?, ?)
+                        ON CONFLICT(day_utc) DO UPDATE SET
+                            requests_count = requests_count + 1,
+                            prompt_tokens = prompt_tokens + excluded.prompt_tokens,
+                            output_tokens = output_tokens + excluded.output_tokens
+                        """,
+                        (day, max(0, int(prompt_tokens)), max(0, int(output_tokens))),
+                    )
+                    conn.commit()
+            except Exception:
+                pass
+
+    def is_model_in_cooldown(self, model_name: str) -> bool:
+        with self._lock:
+            return time.time() < self._model_cooldown_until.get(model_name, 0.0)
+
+    def set_model_cooldown(self, model_name: str, seconds: float = 90.0) -> None:
+        with self._lock:
+            self._model_cooldown_until[model_name] = time.time() + max(15.0, float(seconds))
+
+    def get_usage_stats(self) -> dict[str, int]:
+        day = self._today_utc()
+        stats = {
+            "requests_today": 0,
+            "daily_limit": GEMINI_DAILY_REQUEST_LIMIT,
+            "cache_hits_today": 0,
+            "prompt_tokens_today": 0,
+            "output_tokens_today": 0,
+        }
+        with self._lock:
+            try:
+                with closing(self._connect()) as conn:
+                    row = conn.execute(
+                        "SELECT requests_count, cache_hits, prompt_tokens, output_tokens FROM gemini_usage_daily WHERE day_utc = ?",
+                        (day,),
+                    ).fetchone()
+                    if row:
+                        stats["requests_today"] = int(row[0] or 0)
+                        stats["cache_hits_today"] = int(row[1] or 0)
+                        stats["prompt_tokens_today"] = int(row[2] or 0)
+                        stats["output_tokens_today"] = int(row[3] or 0)
+            except Exception:
+                pass
+        return stats
+
+
+    def check_and_record_smtp_send(self, limit_per_day: int = SMTP_DAILY_LIMIT) -> tuple[bool, str]:
+        """Ochrona globalnego limitu wysyłek SMTP dziennie (zabezpieczenie konta nadawcy na Cloud Run)."""
+        day = self._today_utc()
+        with self._lock:
+            try:
+                with closing(self._connect()) as conn:
+                    row = conn.execute(
+                        "SELECT sent_count FROM smtp_usage_daily WHERE day_utc = ?",
+                        (day,),
+                    ).fetchone()
+                    used = int(row[0]) if row else 0
+                    if limit_per_day > 0 and used >= limit_per_day:
+                        return False, f"Osiągnięto dzienny limit wysyłki e-mail serwera ({used}/{limit_per_day}) — raport zapisano w archiwum aplikacji."
+                    conn.execute(
+                        """
+                        INSERT INTO smtp_usage_daily (day_utc, sent_count)
+                        VALUES (?, 1)
+                        ON CONFLICT(day_utc) DO UPDATE SET sent_count = sent_count + 1
+                        """,
+                        (day,),
+                    )
+                    conn.commit()
+                    return True, ""
+            except Exception:
+                return True, ""
+
+
+_GEMINI_STORE = _GeminiCacheAndBudget()
+
+
+def check_and_record_smtp_budget() -> tuple[bool, str]:
+    """Sprawdza i rezerwuje dzienny limit wysyłek e-mail po stronie serwera."""
+    return _GEMINI_STORE.check_and_record_smtp_send()
+
+
+def get_gemini_usage_stats() -> dict[str, int]:
+    """Zwraca dzienne statystyki zużycia API Gemini i trafień cache (ochrona Free Tier)."""
+    return _GEMINI_STORE.get_usage_stats()
 
 
 def call_gemini_generate_content(
@@ -47,29 +355,50 @@ def call_gemini_generate_content(
     timeout: int = 35,
     json_mode: bool = False,
     temperature: float | None = 0.3,
+    max_output_tokens: int | None = None,
     fallback_models: tuple[str, ...] = GEMINI_FALLBACK_MODELS,
     max_retries_per_model: int = 2,
+    cache_key: str | None = None,
+    cache_ttl_sec: int = 0,
+    task_type: str = "generic",
+    bypass_cache: bool = False,
 ) -> tuple[str | None, str, str]:
     """
-    Odporny klient Google Gemini REST API:
-    - automatycznie ponawia próby przy chwilowym 429 / 503 / 500 / timeout (krótki backoff),
-    - w razie wyczerpania limitu RPM/przeciążenia przełącza się na modele rezerwowe (osobna pula limitów),
-    - dobiera `thinkingConfig` wyłącznie dla serii 2.5 (unikając 400 INVALID_ARGUMENT na 3.x),
-    - zwraca krotkę (tekst_odpowiedzi | None, użyty_model, czytelny_opis_błędu).
+    Zoptymalizowany pod kątem darmowego planu Google AI Studio klient Gemini REST API:
+    - współdzielony cache SQLite + RAM (wielu użytkowników / odświeżeń = 0 dodatkowych tokenów),
+    - twardy limit `maxOutputTokens` i strażnik budżetu dziennego/minutowego,
+    - natychmiastowy cooldown 429 per model i przełączenie na rezerwowe Flash-Lite (osobna pula limitów),
+    - `thinkingConfig: {thinkingBudget: 0}` dla serii 2.5 (bez zużywania tokenów na ukryte myślenie).
     """
     if not api_key:
         return None, model_name, "Brak GEMINI_API_KEY w pliku .env."
 
+    if cache_key and cache_ttl_sec > 0 and not bypass_cache:
+        cached = _GEMINI_STORE.get_cached(cache_key)
+        if cached is not None:
+            _GEMINI_STORE.record_cache_hit()
+            return cached[0], f"{cached[1]} · cache", ""
+
+    allowed, budget_err = _GEMINI_STORE.check_and_reserve_budget()
+    if not allowed:
+        return None, model_name, budget_err
+
     candidates = list(dict.fromkeys([model_name, *fallback_models]))
+    active_candidates = [m for m in candidates if not _GEMINI_STORE.is_model_in_cooldown(m)]
+    if not active_candidates:
+        return None, model_name, "Modele Gemini w chwilowym odpoczynku po limicie 429 — użyto trybu lokalnego."
+
     last_err = "Nieznany błąd połączenia z Gemini API."
 
-    for mdl in candidates:
+    for mdl in active_candidates:
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
         gen_cfg: dict[str, Any] = {}
         if json_mode:
             gen_cfg["responseMimeType"] = "application/json"
         if temperature is not None:
             gen_cfg["temperature"] = temperature
+        if max_output_tokens is not None and max_output_tokens > 0:
+            gen_cfg["maxOutputTokens"] = int(max_output_tokens)
         # Parametr thinkingBudget: 0 wspierany jest przez serię 2.5; na 3.x Flash-Lite wywołuje HTTP 400
         if "2.5" in mdl:
             gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
@@ -88,6 +417,11 @@ def call_gemini_generate_content(
                 )
                 if resp.status_code == 200:
                     data = resp.json()
+                    usage = data.get("usageMetadata") or {}
+                    _GEMINI_STORE.record_request(
+                        prompt_tokens=int(usage.get("promptTokenCount", 0) or 0),
+                        output_tokens=int(usage.get("candidatesTokenCount", 0) or 0),
+                    )
                     cands = data.get("candidates") or []
                     if not cands:
                         last_err = f"{mdl}: pusta odpowiedź (brak kandydatów / filtr bezpieczeństwa)."
@@ -95,6 +429,8 @@ def call_gemini_generate_content(
                     parts = (cands[0].get("content") or {}).get("parts") or []
                     text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict)).strip()
                     if text:
+                        if cache_key and cache_ttl_sec > 0:
+                            _GEMINI_STORE.set_cached(cache_key, task_type, mdl, text, cache_ttl_sec)
                         return text, mdl, ""
                     last_err = f"{mdl}: odpowiedź nie zawiera tekstu."
                     break
@@ -103,23 +439,27 @@ def call_gemini_generate_content(
                     return None, mdl, f"Błąd autoryzacji klucza GEMINI_API_KEY (HTTP {resp.status_code})."
 
                 if resp.status_code in {400, 404}:
+                    if resp.status_code == 404:
+                        _GEMINI_STORE.set_model_cooldown(mdl, 3600.0)
                     last_err = f"{mdl}: HTTP {resp.status_code} (model lub parametr nieobsługiwany)."
                     break  # natychmiast przejdź do kolejnego modelu rezerwowego
 
-                if resp.status_code in {429, 500, 502, 503, 504}:
-                    if resp.status_code == 429:
-                        last_err = f"{mdl}: limit zapytań Gemini API (HTTP 429 — chwilowy limit RPM/RPD)."
-                    else:
-                        last_err = f"{mdl}: chwilowe przeciążenie serwera Google (HTTP {resp.status_code})."
+                if resp.status_code == 429:
+                    retry_hdr = resp.headers.get("Retry-After", "")
+                    try:
+                        cd_s = max(60.0, float(retry_hdr))
+                    except Exception:
+                        cd_s = 90.0
+                    _GEMINI_STORE.set_model_cooldown(mdl, cd_s)
+                    last_err = f"{mdl}: limit zapytań Gemini API (HTTP 429 — przełączono na model rezerwowy)."
+                    break  # nie marnuj limitu na ponawianie tego samego modelu — natychmiast przejdź na rezerwowy
+
+                if resp.status_code in {500, 502, 503, 504}:
+                    last_err = f"{mdl}: chwilowe przeciążenie serwera Google (HTTP {resp.status_code})."
                     if attempt + 1 < max_retries_per_model:
-                        retry_hdr = resp.headers.get("Retry-After", "")
-                        try:
-                            wait_s = min(6.0, max(1.2, float(retry_hdr)))
-                        except Exception:
-                            wait_s = 1.6 * (attempt + 1)
-                        time.sleep(wait_s)
+                        time.sleep(1.2 * (attempt + 1))
                         continue
-                    break  # przejdź do modelu rezerwowego
+                    break
 
                 last_err = f"{mdl}: nieoczekiwany status HTTP {resp.status_code}."
                 break
@@ -127,7 +467,7 @@ def call_gemini_generate_content(
             except requests.exceptions.Timeout:
                 last_err = f"{mdl}: przekroczono czas oczekiwania ({timeout}s)."
                 if attempt + 1 < max_retries_per_model:
-                    time.sleep(1.0)
+                    time.sleep(0.8)
                     continue
                 break
             except requests.exceptions.ConnectionError:
@@ -432,18 +772,47 @@ def _parse_gemini_batch_scores(raw: str, expected_count: int) -> list[tuple[floa
     return out
 
 
+def _get_cached_sentiment(text: str) -> tuple[float, str] | None:
+    ck = _sentiment_cache_key(text)
+    if ck in _GEMINI_SENTIMENT_CACHE:
+        return _GEMINI_SENTIMENT_CACHE[ck]
+    hit = _GEMINI_STORE.get_cached(f"sent:{ck}")
+    if hit is not None:
+        try:
+            obj = json.loads(hit[0])
+            pair = (float(obj[0]), str(obj[1]))
+            _GEMINI_SENTIMENT_CACHE[ck] = pair
+            _GEMINI_STORE.record_cache_hit()
+            return pair
+        except Exception:
+            pass
+    return None
+
+
+def _save_cached_sentiment(text: str, score: float, label: str, model_name: str) -> None:
+    ck = _sentiment_cache_key(text)
+    _GEMINI_SENTIMENT_CACHE[ck] = (score, label)
+    _GEMINI_STORE.set_cached(
+        f"sent:{ck}",
+        "sentiment",
+        model_name,
+        json.dumps([score, label], separators=(",", ":")),
+        GEMINI_CACHE_TTL_SENTIMENT_SEC,
+    )
+
+
 class GeminiSentimentAnalyzer(SentimentProvider):
     """
-    Analizator sentymentu oparty na Google Gemini API (klucz w .env) z obsługą:
-    - przetwarzania wsadowego (score_batch po 12 tekstów — oszczędność limitów RPM i szybkie odświeżanie),
-    - cache w pamięci procesu (ponowne cykle nie odpytują wielokrotnie tych samych nagłówków),
-    - automatycznego przełączania na modele zapasowe (gemini-3.5-flash-lite / 3.1-flash-lite) i fallbacku leksykonowego.
+    Analizator sentymentu oparty na Google Gemini API zoptymalizowany pod Free Tier:
+    - domyślnie używa szybkiego modelu Flash-Lite (wyższe limity RPM/RPD, minimalny koszt),
+    - trwały 7-dniowy cache SQLite dla każdego nagłówka (raz oceniony nagłówek nigdy nie zużywa już tokenów),
+    - duże paczki (chunk_size=16, maks. 24 nowe teksty na cykl) + twardy limit `maxOutputTokens`.
     """
 
     def __init__(
         self,
         api_key: str | None = None,
-        model_name: str = GEMINI_MODEL_NAME,
+        model_name: str = GEMINI_LITE_MODEL_NAME,
         offline_mode: bool = False,
     ):
         self.api_key = (api_key if api_key is not None else get_gemini_api_key()) or GEMINI_API_KEY
@@ -469,24 +838,24 @@ class GeminiSentimentAnalyzer(SentimentProvider):
         """Zwraca wynik Gemini (score, label) albo None, gdy brak klucza/sieci/odpowiedzi."""
         if not self.is_available() or not (text or "").strip():
             return None
-        ck = _sentiment_cache_key(text)
-        if ck in _GEMINI_SENTIMENT_CACHE:
-            return _GEMINI_SENTIMENT_CACHE[ck]
+        cached_pair = _get_cached_sentiment(text)
+        if cached_pair is not None:
+            return cached_pair
 
         prompt = (
-            "Oceń wydźwięk rynkowy poniższej wiadomości dla rynku kryptowalut i makroekonomii. "
-            "Zwróć WYŁĄCZNIE poprawny JSON w formacie: "
-            '{"score": <liczba od -1.0 do 1.0>, "label": "POSITIVE"|"NEGATIVE"|"NEUTRAL"}.\n\n'
-            f"Tekst: {text[:600]}"
+            'Oceń wydźwięk krypto/makro w JSON: {"score":<-1..1>,"label":"POSITIVE"|"NEGATIVE"|"NEUTRAL"}.\n'
+            f"Tekst: {' '.join(text.split())[:260]}"
         )
         raw_text, used_mdl, err = call_gemini_generate_content(
             prompt=prompt,
             api_key=self.api_key,
             model_name=self.model_name,
+            fallback_models=GEMINI_LITE_FALLBACK_MODELS,
             timeout=15,
             json_mode=True,
-            temperature=0.2,
-            max_retries_per_model=2,
+            temperature=0.1,
+            max_output_tokens=64,
+            max_retries_per_model=1,
         )
         if raw_text:
             try:
@@ -499,7 +868,7 @@ class GeminiSentimentAnalyzer(SentimentProvider):
                         label = _label_from_score(score)
                     self.last_used_model = used_mdl
                     self.last_error = ""
-                    _GEMINI_SENTIMENT_CACHE[ck] = (score, label)
+                    _save_cached_sentiment(text, score, label, used_mdl)
                     return score, label
             except Exception:
                 pass
@@ -513,11 +882,11 @@ class GeminiSentimentAnalyzer(SentimentProvider):
     def score_batch_raw(
         self,
         texts: list[str],
-        chunk_size: int = 12,
-        max_uncached: int = 36,
+        chunk_size: int = 16,
+        max_uncached: int = 24,
     ) -> list[tuple[float, str] | None]:
         """
-        Ocenia listę tekstów paczkami (chunk_size=12) z wykorzystaniem cache.
+        Ocenia listę tekstów paczkami (chunk_size=16) z trwałym cache SQLite.
         Zwraca listę wyników (score, label) lub None na pozycjach bez oceny Gemini.
         """
         n = len(texts)
@@ -531,9 +900,9 @@ class GeminiSentimentAnalyzer(SentimentProvider):
             if not (txt or "").strip():
                 results[idx] = (0.0, "NEUTRAL")
                 continue
-            ck = _sentiment_cache_key(txt)
-            if ck in _GEMINI_SENTIMENT_CACHE:
-                results[idx] = _GEMINI_SENTIMENT_CACHE[ck]
+            cached_pair = _get_cached_sentiment(txt)
+            if cached_pair is not None:
+                results[idx] = cached_pair
                 self.last_batch_gemini_hits += 1
             elif len(uncached_indices) < max_uncached:
                 uncached_indices.append(idx)
@@ -541,24 +910,24 @@ class GeminiSentimentAnalyzer(SentimentProvider):
         for start in range(0, len(uncached_indices), chunk_size):
             batch_idx = uncached_indices[start:start + chunk_size]
             numbered = "\n".join(
-                f"{local_i}. {' '.join(texts[orig_i].split())[:260]}"
+                f"{local_i}. {' '.join(texts[orig_i].split())[:180]}"
                 for local_i, orig_i in enumerate(batch_idx)
             )
             prompt = (
-                "Jesteś analitykiem rynku kryptowalut i makroekonomii. Oceń wydźwięk rynkowy każdego tekstu "
-                "w skali [-1.0, +1.0] (gdzie -1.0 to bardzo negatywny/szok, 0.0 neutralny, +1.0 bardzo pozytywny). "
-                "Zwróć WYŁĄCZNIE poprawną tablicę JSON o tej samej liczbie elementów: "
-                '[{"id": 0, "score": -0.45, "label": "NEGATIVE"}, ...].\n\n'
-                f"Teksty:\n{numbered}"
+                "Oceń wydźwięk krypto/makro każdego tekstu [-1.0..+1.0]. "
+                'Zwróć wyłącznie tablicę JSON: [{"id":0,"score":-0.4,"label":"NEGATIVE"},...]\n'
+                f"{numbered}"
             )
             raw_text, used_mdl, err = call_gemini_generate_content(
                 prompt=prompt,
                 api_key=self.api_key,
                 model_name=self.model_name,
-                timeout=26,
+                fallback_models=GEMINI_LITE_FALLBACK_MODELS,
+                timeout=24,
                 json_mode=True,
                 temperature=0.1,
-                max_retries_per_model=2,
+                max_output_tokens=min(720, 48 * len(batch_idx) + 64),
+                max_retries_per_model=1,
             )
             if not raw_text:
                 self.last_error = err
@@ -571,13 +940,13 @@ class GeminiSentimentAnalyzer(SentimentProvider):
             self.last_error = ""
             for local_i, orig_i in enumerate(batch_idx):
                 sc, lbl = parsed[local_i]
-                _GEMINI_SENTIMENT_CACHE[_sentiment_cache_key(texts[orig_i])] = (sc, lbl)
+                _save_cached_sentiment(texts[orig_i], sc, lbl, used_mdl)
                 results[orig_i] = (sc, lbl)
                 self.last_batch_gemini_hits += 1
 
         return results
 
-    def score_batch(self, texts: list[str], chunk_size: int = 12, max_uncached: int = 36) -> list[tuple[float, str]]:
+    def score_batch(self, texts: list[str], chunk_size: int = 16, max_uncached: int = 24) -> list[tuple[float, str]]:
         raw = self.score_batch_raw(texts, chunk_size=chunk_size, max_uncached=max_uncached)
         return [
             res if res is not None else self._fallback.score_text(texts[i])
@@ -1045,8 +1414,8 @@ class TemplateRationaleProvider(RationaleProvider):
 class GeminiRationaleProvider(RationaleProvider):
     """
     Generuje spersonalizowane, kontekstowe uzasadnienia i podsumowanie portfela przez Gemini API.
-    Wspiera tryb zbiorczy (1 zapytanie HTTP dla wszystkich rekomendacji -> szybko i bez limitu RPM)
-    z czytelnym raportowaniem ewentualnego błędu i bezpiecznym fallbackiem do szablonu PL.
+    Zoptymalizowany pod Free Tier: 1 zbiorcze zapytanie z twardym limitem tokenów, zwartym JSON
+    oraz 45-minutowym cache SQLite współdzielonym między użytkownikami.
     """
 
     def __init__(self, api_key: str | None = None, model_name: str = GEMINI_MODEL_NAME):
@@ -1056,14 +1425,27 @@ class GeminiRationaleProvider(RationaleProvider):
         self.last_error: str = ""
         self.last_used_gemini: bool = False
 
-    def _call_gemini(self, prompt: str, timeout: int = 45, json_mode: bool = False) -> str:
+    def _call_gemini(
+        self,
+        prompt: str,
+        timeout: int = 40,
+        json_mode: bool = False,
+        max_output_tokens: int | None = None,
+        cache_key: str | None = None,
+        cache_ttl_sec: int = 0,
+        task_type: str = "rationale",
+    ) -> str:
         text, used_mdl, err = call_gemini_generate_content(
             prompt=prompt,
             api_key=self.api_key,
             model_name=self.model_name,
             timeout=timeout,
             json_mode=json_mode,
-            temperature=0.35,
+            temperature=0.3,
+            max_output_tokens=max_output_tokens,
+            cache_key=cache_key,
+            cache_ttl_sec=cache_ttl_sec,
+            task_type=task_type,
         )
         if text:
             self.model_name = used_mdl
@@ -1085,23 +1467,35 @@ class GeminiRationaleProvider(RationaleProvider):
             self.last_used_gemini = False
             return fallback_text
 
+        sig_payload = {
+            "id": recommendation.coingecko_id,
+            "act": recommendation.action,
+            "rule": recommendation.rule_triggered,
+            "tech": recommendation.technical_score,
+            "rsi": technical_details.get("rsi"),
+            "var95": technical_details.get("var_95_daily_pct"),
+            "nlp": recommendation.sentiment_score,
+            "gpr": macro_snapshot.gpr_spike_ratio,
+            "fg": macro_snapshot.fear_greed_value,
+        }
+        ck = "rat1:" + hashlib.sha256(_compact_json(sig_payload, quantize=True).encode("utf-8")).hexdigest()[:24]
+        hl = [str(h.get("title", ""))[:90] for h in (cognitive_details.get("top_headlines") or [])[:2]]
         prompt = (
-            "Jesteś starszym analitykiem portfelowym AI (tryb Human-in-the-Loop). "
-            "Napisz konkretne, krótkie i łatwe do przyswojenia uzasadnienie po polsku (bez żargonu kodowego typu ABOVE_ZERO) "
-            "w dokładnie 4 zwięzłych liniach (każda maks. 1–2 krótkie zdania) zaczynających się od pogrubionych etykiet:\n"
-            "**Wniosek i plan działania:** ... (powód decyzji + konkretna, praktyczna sugestia HITL, np. transze DCA / redukcja 25–40% / utrzymanie bufora)\n"
-            "**Technika i ryzyko:** ... (trend, prosty sens RSI i dziennego ryzyka VaR)\n"
-            "**Sentyment i makro:** ... (ton newsów, główny bodziec oraz klimat Fear & Greed / GPR)\n"
-            "**Co zmieni decyzję:** ... (1 konkretny warunek, który zmieni rekomendację)\n\n"
-            f"- Aktywo: {recommendation.symbol} ({recommendation.scope}), Rekomendacja: {recommendation.action}, Reguła: {recommendation.rule_triggered}\n"
-            f"- Wynik techniczny: {recommendation.technical_score:+.2f}, RSI: {technical_details.get('rsi')}, "
-            f"Trend: {technical_details.get('trend_direction')}, VaR 95%: {technical_details.get('var_95_daily_pct')}%\n"
-            f"- Sentyment NLP (po korekcie GPR): {recommendation.sentiment_score:+.2f}, GPR: {macro_snapshot.gpr_value:.1f} "
-            f"({macro_snapshot.gpr_spike_ratio:.2f}x MA30), Fear&Greed: {macro_snapshot.fear_greed_value:.0f}/100\n"
-            f"- Najważniejsze nagłówki: {json.dumps(cognitive_details.get('top_headlines', [])[:2], ensure_ascii=False)}"
+            "Doradca portfelowy AI (HITL). Napisz zwięzłe uzasadnienie po polsku (bez kodów EN typu ABOVE_ZERO) "
+            "w dokładnie 4 liniach (po 1 krótkim zdaniu):\n"
+            "**Wniosek i plan działania:** ...\n**Technika i ryzyko:** ...\n"
+            "**Sentyment i makro:** ...\n**Co zmieni decyzję:** ...\n"
+            f"Dane:{_compact_json(sig_payload)} News:{_compact_json(hl)}"
         )
         try:
-            text = self._call_gemini(prompt, timeout=15)
+            text = self._call_gemini(
+                prompt,
+                timeout=16,
+                max_output_tokens=260,
+                cache_key=ck,
+                cache_ttl_sec=GEMINI_CACHE_TTL_RATIONALES_SEC,
+                task_type="single_rationale",
+            )
             if text:
                 self.last_error = ""
                 self.last_used_gemini = True
@@ -1142,7 +1536,7 @@ class GeminiRationaleProvider(RationaleProvider):
                 "trend": it.get("trend"),
                 "var95": it.get("var95"),
                 "nlp": it["sentiment_score"],
-                "headline": (it.get("top_headline") or "")[:110],
+                "headline": (it.get("top_headline") or "")[:85],
             }
             if it.get("avg_buy_price"):
                 row["avg_buy_price"] = it["avg_buy_price"]
@@ -1154,33 +1548,40 @@ class GeminiRationaleProvider(RationaleProvider):
                     row["sl_tp_threshold_pct"] = it.get("sl_tp_threshold_pct")
             compact_items.append(row)
 
-        prompt = (
-            "Jesteś starszym doradcą inwestycyjnym AI (system wieloagentowy Human-in-the-Loop). "
-            "Na podstawie poniższych danych rynkowych i portfelowych zwróć WYŁĄCZNIE poprawny obiekt JSON "
-            "(bez znaczników ```json ani tekstu przed/po) o strukturze:\n"
-            "{\n"
-            '  "portfolio_summary": "3 krótkie, konkretne zdania po polsku podsumowujące bieżący stan portfela '
-            '(w tym PnL i ewentualne progi Stop-Loss/Take-Profit, jeśli występują), główne zagrożenia (VaR/GPR/Fear&Greed) i priorytet działania na najbliższe dni.",\n'
-            '  "rationales": {\n'
-            '    "<coingecko_id>": "**Wniosek i plan działania:** ...\\n**Technika i ryzyko:** ...\\n**Sentyment i makro:** ...\\n**Co zmieni decyzję:** ..."\n'
-            "  }\n"
-            "}\n\n"
-            "Zasady: każdy z 4 punktów ma mieć MAKSYMALNIE 1–2 krótkie, łatwe do przyswojenia zdania po polsku "
-            "(użytkownik musi móc przeskanować kartę w 10 sekund, bez lania wody i bez angielskich kodów typu ABOVE_ZERO). "
-            "W punkcie 'Wniosek i plan działania' podaj powód decyzji oraz praktyczną sugestię HITL (np. transze DCA, redukcja 25–40% do USDT/PAXG, utrzymanie pozycji). "
-            "W punkcie 'Co zmieni decyzję' wskaż 1 konkretny warunek (np. wybicie nad SMA20, uspokojenie GPR lub spadek RSI). "
-            "Jeśli aktywo posiada `avg_buy_price` i `unrealized_pnl_pct`, wykorzystaj je wyłącznie jako kontekst "
-            "zarządzania pozycją i psychologii inwestora (NIGDY nie podważaj obiektywnego sygnału rynkowego z powodu ceny zakupu): "
-            "przy stracie i sygnale SPRZEDAJ lub aktywnym STOP_LOSS ostrzeż przed efektem dyspozycji; "
-            "przy dużym zysku lub aktywnym TAKE_PROFIT zasugeruj rozważenie częściowej realizacji zysku.\n\n"
-            f"Portfel: {json.dumps(portfolio_summary_data, ensure_ascii=False)}\n"
-            f"Makro: Fear&Greed={macro_snapshot.fear_greed_value:.0f}/100 ({macro_snapshot.fear_greed_label}), "
-            f"GPR={macro_snapshot.gpr_value:.1f} pkt (relacja do MA30: {macro_snapshot.gpr_spike_ratio:.2f}x, "
-            f"podwyższone={macro_snapshot.gpr_is_elevated})\n"
-            f"Aktywa: {json.dumps(compact_items, ensure_ascii=False)}"
+        macro_compact = {
+            "fg": round(macro_snapshot.fear_greed_value),
+            "fg_lbl": macro_snapshot.fear_greed_label,
+            "gpr": round(macro_snapshot.gpr_value, 1),
+            "gpr_x": round(macro_snapshot.gpr_spike_ratio, 2),
+            "gpr_hi": bool(macro_snapshot.gpr_is_elevated),
+        }
+        cache_sig = _compact_json(
+            {"p": portfolio_summary_data, "m": macro_compact, "i": compact_items},
+            quantize=True,
         )
+        ck = "batch_rat:" + hashlib.sha256(cache_sig.encode("utf-8")).hexdigest()[:28]
+
+        prompt = (
+            "Doradca portfelowy AI (HITL). Zwróć WYŁĄCZNIE poprawny JSON (bez ```):\n"
+            '{"portfolio_summary":"3 krótkie zdania PL o stanie portfela, PnL/SL-TP, ryzyku VaR/GPR i priorytecie.",'
+            '"rationales":{"<id>":"**Wniosek i plan działania:** ...\\n**Technika i ryzyko:** ...\\n'
+            '**Sentyment i makro:** ...\\n**Co zmieni decyzję:** ..."}}\n'
+            "Reguły: maks. 1 krótkie zdanie na punkt, język PL bez kodów EN; avg_buy_price/unrealized_pnl_pct użyj wyłącznie do psychologii/SL-TP (nie zmieniaj sygnału).\n"
+            f"Portfel:{_compact_json(portfolio_summary_data)}\n"
+            f"Makro:{_compact_json(macro_compact)}\n"
+            f"Aktywa:{_compact_json(compact_items)}"
+        )
+        max_out = min(2000, 320 + 185 * len(compact_items))
         try:
-            raw = self._call_gemini(prompt, timeout=45, json_mode=True)
+            raw = self._call_gemini(
+                prompt,
+                timeout=38,
+                json_mode=True,
+                max_output_tokens=max_out,
+                cache_key=ck,
+                cache_ttl_sec=GEMINI_CACHE_TTL_RATIONALES_SEC,
+                task_type="batch_rationales",
+            )
             match = re.search(r"\{.*\}", raw, re.DOTALL)
             if not match:
                 raise ValueError("Odpowiedź Gemini nie zawiera poprawnego obiektu JSON.")
@@ -1204,37 +1605,43 @@ class GeminiRationaleProvider(RationaleProvider):
 
 class PortfolioQAAssistant:
     """
-    Konwersacyjny asystent Q&A (Gemini 2.5 Flash) odpowiadający po polsku na pytania
-    inwestora o bieżący portfel, ryzyko, korelacje, GPR i rekomendacje HITL.
+    Konwersacyjny asystent Q&A i generator streszczeń zoptymalizowany pod Free Tier
+    (zwarte JSON, limity maxOutputTokens i współdzielony cache SQLite).
     """
 
     def __init__(self, api_key: str | None = None, model_name: str = GEMINI_MODEL_NAME):
         self.api_key = (api_key if api_key is not None else get_gemini_api_key()) or GEMINI_API_KEY
         self.model_name = model_name
 
-    def answer_question(self, question: str, context: dict[str, Any]) -> tuple[str, str]:
+    def answer_question(self, question: str, context: dict[str, Any], *, bypass_cache: bool = False) -> tuple[str, str]:
         """Zwraca krotkę (odpowiedź_tekstowa, źródło_silnika)."""
         q = (question or "").strip()
         if not q:
             return "Wpisz pytanie dotyczące Twojego portfela lub bieżącej sytuacji rynkowej.", "local"
 
         if self.api_key:
+            q_norm = " ".join(q.lower().split())[:220]
+            ck = "qa:" + hashlib.sha256(
+                (q_norm + "|" + _compact_json(context, quantize=True)).encode("utf-8")
+            ).hexdigest()[:28]
             prompt = (
-                "Jesteś doradczym asystentem portfelowym AI w systemie Human-in-the-Loop (nie wykonujesz transakcji). "
-                "Odpowiedz zwięźle, konkretnie i rzeczowo po polsku (maks. 6–8 zdań lub krótka lista punktowana), "
-                "opierając się WYŁĄCZNIE na poniższych bieżących danych portfela i rynku. Nie zmyślaj liczb. "
-                "Jeśli w danych są podane średnie ceny zakupu (`avg_buy_price`), `unrealized_pnl_pct` lub progi Stop-Loss/Take-Profit, "
-                "uwzględnij je przy omawianiu zarządzania pozycją i ostrzeganiu przed efektem dyspozycji, ale nie zmieniaj obiektywnej oceny rynku.\n\n"
-                f"Dane bieżące (JSON):\n{json.dumps(context, ensure_ascii=False)}\n\n"
-                f"Pytanie inwestora: {q}"
+                "Doradczy asystent portfelowy AI (HITL, tylko odczyt). "
+                "Odpowiedz krótko i rzeczowo po polsku (maks. 5–7 zdań lub punkty) WYŁĄCZNIE na podstawie danych JSON. "
+                "Nie wymyślaj liczb. avg_buy_price/PnL/SL-TP traktuj jako kontekst zarządzania pozycją.\n"
+                f"Dane:{_compact_json(context)}\nPytanie:{q[:400]}"
             )
             text, used_mdl, _err = call_gemini_generate_content(
                 prompt=prompt,
                 api_key=self.api_key,
                 model_name=self.model_name,
-                timeout=30,
+                timeout=26,
                 json_mode=False,
-                temperature=0.35,
+                temperature=0.3,
+                max_output_tokens=480,
+                cache_key=ck,
+                cache_ttl_sec=GEMINI_CACHE_TTL_QA_SEC,
+                task_type="qa_chat",
+                bypass_cache=bypass_cache,
             )
             if text:
                 return text, f"Gemini AI ({used_mdl})"
@@ -1245,7 +1652,7 @@ class PortfolioQAAssistant:
         recs = context.get("portfolio_recommendations", [])
         rec_summary = ", ".join(f"{r['symbol']}: {r['action']}" for r in recs[:6]) or "brak rekomendacji"
         fallback = (
-            f"**Podsumowanie z lokalnych danych (brak aktywnej odpowiedzi Gemini):**\n"
+            f"**Podsumowanie z lokalnych danych (tryb lokalny / limit API):**\n"
             f"- Wartość portfela: **${risk.get('total_value_usd', 0):,.2f}** "
             f"(wolny kapitał: {risk.get('liquid_share_pct', 0):.1f}%, dzienny VaR 95%: **{risk.get('var_95_daily_pct', 0):.2f}%**, "
             f"HHI: {risk.get('hhi_concentration', 0):.2f}, Beta vs BTC: {risk.get('beta_vs_btc', 0):.2f}).\n"
@@ -1255,43 +1662,49 @@ class PortfolioQAAssistant:
         )
         return fallback, "Lokalny silnik danych"
 
-    def summarize_news_feed(self, items: list[NewsItem], feed_label: str = "portale informacyjne") -> tuple[str, str]:
-        """Generuje zwięzłe, 3–4 punktowe podsumowanie strumienia newsów/social po polsku (Gemini 2.5 Flash + fallback)."""
+    def summarize_news_feed(
+        self,
+        items: list[NewsItem],
+        feed_label: str = "portale informacyjne",
+        *,
+        bypass_cache: bool = False,
+    ) -> tuple[str, str]:
+        """Generuje zwięzłe, 3–4 punktowe podsumowanie strumienia newsów/social po polsku (cache 30 min + fallback)."""
         if not items:
             return "Brak bieżących wiadomości do podsumowania.", "local"
 
-        sample = items[:15]
+        sample = items[:12]
         compact = [
             {
-                "source": it.source,
-                "title": (it.title or "")[:180],
+                "s": it.source,
+                "t": (it.title or "")[:130],
                 "nlp": round(it.gpr_adjusted_score, 2),
-                "label": it.sentiment_label,
-                "geo": bool(it.is_geopolitical),
-                "tags": it.asset_tags[:3],
+                "geo": 1 if it.is_geopolitical else 0,
             }
             for it in sample
         ]
 
         if self.api_key:
+            ck = "news_sum:" + hashlib.sha256(
+                (feed_label + "|" + _compact_json(compact, quantize=True)).encode("utf-8")
+            ).hexdigest()[:28]
             prompt = (
-                f"Jesteś analitykiem rynków kryptowalut i makroekonomii. Na podstawie poniższych {len(compact)} najnowszych "
-                f"wpisów ze strumienia ({feed_label}) przygotuj BARDZO ZWIĘZŁE mini-podsumowanie po polsku:\n"
-                "- dokładnie 3 lub 4 krótkie punkty wypunktowane (- ...),\n"
-                "- punkt 1: dominujący nastrój i główny temat dnia,\n"
-                "- punkt 2: najważniejsze impulsy pozytywne / wzrostowe,\n"
-                "- punkt 3: główne ryzyka (makro, regulacje, geopolityka),\n"
-                "- punkt 4 (opcjonalny): które kryptowaluty są w centrum uwagi.\n"
-                "Pisz konkretnie, bez wstępu i bez wymyślania faktów spoza listy.\n\n"
-                f"Wiadomości (JSON):\n{json.dumps(compact, ensure_ascii=False)}"
+                f"Analityk krypto/makro. Streść poniższe {len(compact)} wpisów ({feed_label}) po polsku w 3–4 krótkich punktach "
+                "(- **Etykieta:** 1 zdanie): 1) nastrój i temat dnia, 2) impulsy pozytywne, 3) ryzyka makro/geo, 4) kluczowe aktywa. "
+                f"Bez wstępu, tylko fakty z JSON.\n{_compact_json(compact)}"
             )
             text, used_mdl, _err = call_gemini_generate_content(
                 prompt=prompt,
                 api_key=self.api_key,
                 model_name=self.model_name,
-                timeout=30,
+                timeout=24,
                 json_mode=False,
-                temperature=0.3,
+                temperature=0.25,
+                max_output_tokens=360,
+                cache_key=ck,
+                cache_ttl_sec=GEMINI_CACHE_TTL_SUMMARY_SEC,
+                task_type="news_summary",
+                bypass_cache=bypass_cache,
             )
             if text:
                 return text, f"Gemini AI ({used_mdl})"
@@ -1318,30 +1731,35 @@ class PortfolioQAAssistant:
         focus_hint: str,
         context_data: dict[str, Any],
         fallback_bullets: list[str] | None = None,
+        *,
+        bypass_cache: bool = False,
     ) -> tuple[str, str]:
         """
         Uniwersalny generator zwięzłego streszczenia AI (3–4 konkretne punkty po polsku)
-        dla dowolnej zakładki aplikacji (Portfel, Okazje, Śledzone, Symulator, Wykres,
-        Event Study, Makro, Backtest). Oparty wyłącznie o przekazane liczby (zero halucynacji),
-        z natychmiastowym deterministycznym fallbackiem offline.
+        z 30-minutowym współdzielonym cache SQLite i limitem maxOutputTokens.
         """
         if self.api_key and context_data:
+            ck = "mod_sum:" + hashlib.sha256(
+                (module_name + "|" + _compact_json(context_data, quantize=True)).encode("utf-8")
+            ).hexdigest()[:28]
             prompt = (
-                f"Jesteś starszym doradcą inwestycyjnym i analitykiem danych w aplikacji Doradca Portfelowy AI. "
-                f"Przygotuj BARDZO ZWIĘZŁE, zrozumiałe nawet dla osoby spoza branży streszczenie sekcji „{module_name}” po polsku:\n"
-                f"- cel streszczenia: {focus_hint}\n"
-                "- format: dokładnie 3 lub 4 krótkie punkty wypunktowane (- **Etykieta:** 1–2 krótkie, konkretne zdania),\n"
-                "- opieraj się WYŁĄCZNIE na poniższych twardych liczbach JSON (NIE zmyślaj żadnych danych spoza JSON),\n"
-                "- bez wstępu, bez zakończenia, bez angielskich kodów technicznych typu ABOVE_ZERO czy MEAN_REVERSION.\n\n"
-                f"Dane sekcji (JSON):\n{json.dumps(context_data, ensure_ascii=False)}"
+                f"Doradca portfelowy. Streść sekcję „{module_name}” po polsku w 3–4 krótkich punktach "
+                f"(- **Etykieta:** 1–2 krótkie zdania). Cel: {focus_hint}. "
+                "Tylko twarde liczby z JSON, bez wstępu i bez angielskich kodów technicznych.\n"
+                f"{_compact_json(context_data)}"
             )
             text, used_mdl, _err = call_gemini_generate_content(
                 prompt=prompt,
                 api_key=self.api_key,
                 model_name=self.model_name,
-                timeout=28,
+                timeout=24,
                 json_mode=False,
-                temperature=0.3,
+                temperature=0.25,
+                max_output_tokens=360,
+                cache_key=ck,
+                cache_ttl_sec=GEMINI_CACHE_TTL_SUMMARY_SEC,
+                task_type="module_summary",
+                bypass_cache=bypass_cache,
             )
             if text:
                 return text, f"Gemini AI · {used_mdl}"

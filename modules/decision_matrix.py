@@ -53,22 +53,31 @@ class DecisionEngine:
         """Wyznacza rekomendację inwestycyjną dla pojedynczego aktywa wraz z uzasadnieniem."""
         cfg = self.config
 
-        # Normalizacja wag konfiguracji
-        w_sum = max(1e-6, cfg.weight_technical + cfg.weight_sentiment + cfg.weight_fear_greed)
-        w_tech = cfg.weight_technical / w_sum
-        w_sent = cfg.weight_sentiment / w_sum
-        w_fg = cfg.weight_fear_greed / w_sum
+        # Normalizacja wag konfiguracji (z ochroną przed ujemnymi wagami oraz NaN)
+        wt_raw = max(0.0, float(cfg.weight_technical) if np.isfinite(cfg.weight_technical) else 0.5)
+        ws_raw = max(0.0, float(cfg.weight_sentiment) if np.isfinite(cfg.weight_sentiment) else 0.35)
+        wf_raw = max(0.0, float(cfg.weight_fear_greed) if np.isfinite(cfg.weight_fear_greed) else 0.15)
+        w_sum = max(1e-6, wt_raw + ws_raw + wf_raw)
+        w_tech = wt_raw / w_sum
+        w_sent = ws_raw / w_sum
+        w_fg = wf_raw / w_sum
+
+        tech_score = float(tech.technical_score) if np.isfinite(tech.technical_score) else 0.0
+        sent_score = float(cog.gpr_adjusted_sentiment) if np.isfinite(cog.gpr_adjusted_sentiment) else 0.0
+        fg_val = float(macro.fear_greed_value) if np.isfinite(macro.fear_greed_value) else 50.0
 
         # Behawioralna korekta Fear & Greed (kontrariańska dla skrajnych stanów emocjonalnych tłumu)
-        fg_score = self._fear_greed_modifier(macro.fear_greed_value, cfg)
+        fg_score = self._fear_greed_modifier(fg_val, cfg)
 
         combined_score = float(
             np.clip(
-                w_tech * tech.technical_score + w_sent * cog.gpr_adjusted_sentiment + w_fg * fg_score,
+                w_tech * tech_score + w_sent * sent_score + w_fg * fg_score,
                 -1.0,
                 1.0,
             )
         )
+        if not np.isfinite(combined_score):
+            combined_score = 0.0
 
         protective_override = False
         rule_triggered = "STANDARD"
@@ -131,10 +140,12 @@ class DecisionEngine:
             rule_triggered = "NEUTRAL"
 
         # Pewność sygnału (0.35 - 0.95) na podstawie zgodności składowych oraz liczby wiadomości
-        agreement = 1.0 - abs(tech.technical_score - cog.gpr_adjusted_sentiment) / 2.0
+        agreement = 1.0 - abs(tech_score - sent_score) / 2.0
         strength = abs(combined_score)
         news_factor = min(1.0, cog.news_count / 5.0) * 0.12
         confidence = float(np.clip(0.35 + 0.35 * strength + 0.20 * agreement + news_factor, 0.35, 0.95))
+        if not np.isfinite(confidence):
+            confidence = 0.50
         if protective_override:
             confidence = max(confidence, 0.80)
 
@@ -145,14 +156,14 @@ class DecisionEngine:
             action=action,
             confidence=round(confidence, 2),
             combined_score=round(combined_score, 4),
-            technical_score=round(tech.technical_score, 4),
-            sentiment_score=round(cog.gpr_adjusted_sentiment, 4),
-            fear_greed_value=round(macro.fear_greed_value, 1),
-            gpr_value=round(macro.gpr_value, 1),
-            gpr_spike_ratio=round(macro.gpr_spike_ratio, 3),
+            technical_score=round(tech_score, 4),
+            sentiment_score=round(sent_score, 4),
+            fear_greed_value=round(fg_val, 1),
+            gpr_value=round(float(macro.gpr_value) if np.isfinite(macro.gpr_value) else 100.0, 1),
+            gpr_spike_ratio=round(float(macro.gpr_spike_ratio) if np.isfinite(macro.gpr_spike_ratio) else 1.0, 3),
             protective_override=protective_override,
             rule_triggered=rule_triggered,
-            current_price=tech.current_price,
+            current_price=float(tech.current_price) if np.isfinite(tech.current_price) else 0.0,
         )
 
         rec.rationale = self.rationale_provider.generate_rationale(
@@ -171,12 +182,20 @@ class DecisionEngine:
         cfg: DecisionConfig,
     ) -> bool:
         """
-        Sprawdza warunek rozbieżności:
-        wskaźniki techniczne nadal są wzrostowe, ale moduł NLP lub skok GPR wskazuje ryzyko systemowe.
+        Sprawdza warunek Blokady Ochronnej (Protective Override):
+        1) Klasyczna rozbieżność: technika pozostaje wzrostowa (>= protective_tech_min),
+           ale sentyment NLP spada poniżej progu ochronnego lub wybija GPR przy negatywnym tonie.
+        2) Monotoniczna ciągłość w czasie potwierdzonego szoku geopolitycznego (GPR >= próg i silnie
+           negatywny NLP): eliminuje martwą strefę między `protective_tech_min` a konsensusem spadkowym,
+           aby słabnąca technika w trakcie kryzysu nigdy nie osłabiała ochrony z SPRZEDAJ na TRZYMAJ.
         """
-        if tech.technical_score < cfg.protective_tech_min:
+        t_sc = float(tech.technical_score) if np.isfinite(tech.technical_score) else 0.0
+        s_sc = float(cog.gpr_adjusted_sentiment) if np.isfinite(cog.gpr_adjusted_sentiment) else 0.0
+        if macro.gpr_spike_ratio >= cfg.protective_gpr_ratio and s_sc <= cfg.protective_sentiment_max and t_sc > -0.25:
+            return True
+        if t_sc < cfg.protective_tech_min:
             return False
-        if cog.gpr_adjusted_sentiment <= cfg.protective_sentiment_max:
+        if s_sc <= cfg.protective_sentiment_max:
             return True
         if macro.gpr_spike_ratio >= cfg.protective_gpr_ratio and cog.raw_sentiment < -0.08:
             return True

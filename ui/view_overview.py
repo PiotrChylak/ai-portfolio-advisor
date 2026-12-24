@@ -82,17 +82,6 @@ def render_overview_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None) 
             label = f"**Aktywne alerty ({total_alerts_cnt})**{pills_part}"
 
             with st.expander(label, expanded=False, icon=":material/warning:" if crit_cnt else ":material/notifications:"):
-                c_info, c_btn = st.columns([4, 1.2])
-                with c_info:
-                    st.caption(
-                        "Wspólne centrum alertów: progi Stop-Loss / Take-Profit, efekt dyspozycji (PnL), "
-                        "ryzyko VaR/HHI, skoki GPR oraz Blokady Ochronne."
-                    )
-                with c_btn:
-                    if st.button("Oznacz wszystkie", icon=":material/check:", key="ack_all_alerts", width="stretch"):
-                        dismiss_all_active_alerts(db, alerts_bundle)
-                        st.rerun()
-
                 for idx_l, item in enumerate(live_pos_alerts):
                     col_a, col_ok = st.columns([6, 1])
                     with col_a:
@@ -114,6 +103,13 @@ def render_overview_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None) 
                         if alert.alert_id and st.button("OK", icon=":material/check:", key=f"ack_db_{alert.alert_id}", width="stretch"):
                             for aid in match_ids:
                                 db.mark_alert_read(aid)
+                            st.rerun()
+
+                if total_alerts_cnt > 1:
+                    _, c_btn = st.columns([4.6, 1.4])
+                    with c_btn:
+                        if st.button("Oznacz wszystkie", icon=":material/done_all:", key="ack_all_alerts", width="stretch"):
+                            dismiss_all_active_alerts(db, alerts_bundle)
                             st.rerun()
         else:
             st.caption("Brak aktywnych alertów i ostrzeżeń pozycyjnych.")
@@ -295,10 +291,6 @@ def render_overview_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None) 
                 expanded=False,
                 icon=":material/sell:",
             ):
-                st.caption(
-                    "Sprawdź przed podjęciem decyzji, jak częściowa lub pełna sprzedaż wybranej pozycji "
-                    "zmieni ryzyko portfela (VaR 95%), koncentrację (HHI), Betę i poziom gotówki."
-                )
                 def _sell_opt_lbl(cid: str) -> str:
                     h_obj = next(x for x in sellable_holdings if x.coingecko_id == cid)
                     rec_obj = rec_by_asset.get(cid)
@@ -466,10 +458,7 @@ def render_overview_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None) 
             expanded=False,
             icon=":material/payments:",
         ):
-            st.caption(
-                "Średnia cena zakupu służy do wyliczenia niezrealizowanego PnL, ostrzeżeń o efekcie dyspozycji, "
-                "alertów Stop-Loss / Take-Profit oraz kontekstu dla Gemini AI (celowo nie zmienia obiektywnego sygnału rynkowego KUP/SPRZEDAJ)."
-            )
+            st.caption("Średnia cena zakupu służy do wyliczenia PnL i alertów SL/TP — nie zmienia obiektywnego sygnału rynkowego.")
             saved_cb = db.get_setting("portfolio_cost_basis", {})
             if not isinstance(saved_cb, dict):
                 saved_cb = {}
@@ -662,32 +651,113 @@ def render_overview_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None) 
                 '<div class="section-title">Alokacja kapitału</div>'
                 f'<div class="section-caption">Udział poszczególnych aktywów w portfelu ({len(cycle.holdings)} pozycji).</div>'
             )
-            alloc_df = pd.DataFrame([{"Aktywo": h.symbol, "Wartość": h.value_usd} for h in cycle.holdings])
-            fig_pie = px.pie(
-                alloc_df,
-                values="Wartość",
-                names="Aktywo",
-                hole=0.60,
-                color_discrete_sequence=["#D48806", "#111111", "#0E7490", "#0A7A3E", "#A1A1AA"],
+            alloc_df = (
+                pd.DataFrame([{"Aktywo": h.symbol, "Wartość": h.value_usd} for h in cycle.holdings])
+                .sort_values("Wartość", ascending=False)
+                .reset_index(drop=True)
             )
-            fig_pie.update_traces(
-                textposition="outside",
-                textinfo="label+percent",
-                textfont=dict(size=12, color="#0A0A0A"),
-                pull=0.02,
-                marker=dict(line=dict(color="#111111", width=1.2)),
+            glass_colors = [
+                "rgba(194, 125, 14, 0.84)",   # Warm Ochre Gold (główne aktywo)
+                "rgba(43, 48, 58, 0.82)",     # Charcoal Glass
+                "rgba(21, 106, 130, 0.82)",   # Slate Petrol Glass
+                "rgba(20, 108, 67, 0.80)",    # Emerald Sage Glass
+                "rgba(130, 124, 113, 0.72)",  # Warm Stone Glass
+                "rgba(166, 98, 38, 0.78)",    # Bronze Amber Glass
+                "rgba(74, 88, 124, 0.78)",    # Muted Indigo Glass
+            ]
+            slice_colors = [glass_colors[i % len(glass_colors)] for i in range(len(alloc_df))]
+
+            fig_pie = go.Figure()
+            # Zewnętrzna świetlista poświata pierścienia szkła (subtelny obrys Liquid Glass)
+            fig_pie.add_trace(
+                go.Pie(
+                    values=[1],
+                    labels=[""],
+                    hole=0.61,
+                    domain=dict(x=[0.0, 1.0], y=[0.0, 1.0]),
+                    marker=dict(
+                        colors=["rgba(255, 255, 255, 0.42)"],
+                        line=dict(color="rgba(194, 125, 14, 0.24)", width=1.6),
+                    ),
+                    textinfo="none",
+                    hoverinfo="skip",
+                    showlegend=False,
+                    sort=False,
+                )
+            )
+            # Wewnętrzna matowa soczewka szkła idealnie wpisana w środek pierścienia (stały okrąg przy każdej szerokości)
+            fig_pie.add_trace(
+                go.Pie(
+                    values=[1],
+                    labels=[""],
+                    hole=0.0,
+                    domain=dict(x=[0.20, 0.80], y=[0.20, 0.80]),
+                    marker=dict(
+                        colors=["rgba(255, 255, 255, 0.66)"],
+                        line=dict(color="rgba(255, 255, 255, 0.96)", width=2.4),
+                    ),
+                    textinfo="none",
+                    hoverinfo="skip",
+                    showlegend=False,
+                    sort=False,
+                )
+            )
+            # Główny półprzezroczysty pierścień alokacji Liquid Glass z jasnymi świetlistymi fugami
+            fig_pie.add_trace(
+                go.Pie(
+                    labels=alloc_df["Aktywo"],
+                    values=alloc_df["Wartość"],
+                    hole=0.64,
+                    domain=dict(x=[0.02, 0.98], y=[0.02, 0.98]),
+                    direction="clockwise",
+                    rotation=90,
+                    sort=False,
+                    pull=[0.026] * len(alloc_df),
+                    marker=dict(
+                        colors=slice_colors,
+                        line=dict(color="rgba(255, 255, 255, 0.92)", width=2.8),
+                    ),
+                    textposition="outside",
+                    texttemplate="<b>%{label}</b><br><span style='color:#5B6068'>%{percent:.1%}</span>",
+                    textfont=dict(
+                        family="Inter, Segoe UI, Arial, sans-serif",
+                        size=11.5,
+                        color="#1D1F23",
+                    ),
+                    outsidetextfont=dict(color="#1D1F23"),
+                    hovertemplate=(
+                        "<b>%{label}</b><br>"
+                        "Wartość: <b>$%{value:,.2f}</b><br>"
+                        "Udział: <b>%{percent:.1%}</b><extra></extra>"
+                    ),
+                    showlegend=False,
+                )
             )
             apply_chart_theme(fig_pie, height=370)
+            pos_cnt = len(cycle.holdings)
+            pos_word = "pozycja" if pos_cnt == 1 else ("pozycje" if 2 <= pos_cnt % 10 <= 4 and not (12 <= pos_cnt % 100 <= 14) else "pozycji")
             fig_pie.update_layout(
                 autosize=True,
                 showlegend=False,
+                hoverlabel=dict(
+                    bgcolor="rgba(246, 245, 239, 0.96)",
+                    bordercolor="rgba(194, 125, 14, 0.65)",
+                    font=dict(family="Inter, Segoe UI, sans-serif", color="#1D1F23", size=12),
+                ),
                 annotations=[
                     dict(
-                        text=f"<b>${risk.total_value_usd:,.0f}</b><br><span style='font-size:11.5px;color:#3F3F46'>Portfel</span>",
-                        x=0.5, y=0.5, font_size=15, showarrow=False, font_color="#0A0A0A",
+                        text=(
+                            f"<span style='font-size:17px;color:#1D1F23'><b>${risk.total_value_usd:,.0f}</b></span>"
+                            f"<br><span style='font-size:10.5px;color:#915906;letter-spacing:1px'><b>PORTFEL</b></span>"
+                            f"<br><span style='font-size:10.5px;color:#5B6068'>{pos_cnt} {pos_word}</span>"
+                        ),
+                        x=0.5,
+                        y=0.5,
+                        showarrow=False,
+                        align="center",
                     )
                 ],
-                margin=dict(l=52, r=52, t=44, b=52),
+                margin=dict(l=48, r=48, t=38, b=42),
             )
             st.plotly_chart(fig_pie, width="stretch", config={"displayModeBar": False, "responsive": True})
 
@@ -731,24 +801,22 @@ def render_overview_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None) 
     st.divider()
 
     # 4. Kolejka decyzji Human-in-the-Loop z kolorowymi, pogrubionymi nagłówkami przed rozwinięciem
-    h_col, f_col, p_col = st.columns([2.1, 1.5, 0.9])
+    h_col, p_col = st.columns([3.8, 1.0])
     with h_col:
-        render_html_safe(
-            '<div class="section-title">Rekomendacje do decyzji</div>'
-            '<div class="section-caption">Rozwiń wybraną pozycję, aby przeczytać krótkie uzasadnienie i zapisać swoją decyzję.</div>'
-        )
-    with f_col:
-        rec_filter = st.radio(
-            "Filtr rekomendacji",
-            options=["Wszystkie", "Oczekujące", "Blokady Ochronne"],
-            horizontal=True,
-            label_visibility="collapsed",
-        )
+        render_html_safe('<div class="section-title">Rekomendacje do decyzji</div>')
     with p_col:
         render_help_popover(
             ["combined_score", "technical_score", "sentiment_nlp", "confidence"],
             button_label="Jak czytać oceny?",
         )
+
+    rec_filter = st.radio(
+        "Filtr rekomendacji",
+        options=["Wszystkie", "Oczekujące", "Blokady Ochronne"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="overview_rec_filter",
+    )
 
     filtered = latest_portfolio_recs
     if rec_filter == "Oczekujące":
@@ -786,13 +854,13 @@ def render_overview_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None) 
                         sl_tp_pill = f'<span class="pill pill-override">{html.escape(str(trig["badge"]))}</span>'
                     else:
                         sl_tp_pill = (
-                            f'<span class="pill" style="color:#075C2E;border-color:#0A7A3E;background:rgba(10,122,62,0.10);margin-left:6px;">'
+                            f'<span class="pill" style="color:var(--sw-green);border-color:var(--sw-green);background:rgba(16,185,129,0.14);margin-left:6px;">'
                             f'{html.escape(str(trig["badge"]))}</span>'
                         )
                 render_html_safe(
                     f'<div class="crypto-inline-hdr" style="margin-bottom:8px;">'
                     f'{render_crypto_icon_img(rec.symbol, size=24)}'
-                    f'<strong style="font-size:1.02rem;color:#0A0A0A;">{html.escape(rec.symbol)}</strong>'
+                    f'<strong style="font-size:1.02rem;color:var(--sw-ink);">{html.escape(rec.symbol)}</strong>'
                     f'{render_action_badge(rec.action, rec.protective_override, rec.hitl_status, is_gemini=is_gemini_rationale(rec.rationale))}'
                     f'<span class="pill pill-soft">{html.escape(rule_pl)}</span>'
                     f'{sl_tp_pill}'

@@ -250,8 +250,23 @@ class BrainAgent:
         holding_by_id = {h.coingecko_id: h for h in holdings}
 
         if self.use_llm_rationale and self.gemini_rationale is not None and not self.offline_mode:
+            # Optymalizacja tokenów: Gemini generuje opisy dla 100% pozycji portfelowych oraz maks. 4 najbardziej
+            # istotnych sygnałów spoza portfela (KUP / SILNE KUP / SPRZEDAJ / Blokada Ochronna).
+            # Neutralne aktywa obserwowane (TRZYMAJ/WSTRZYMAJ SIĘ) korzystają z bezkosztowego szablonu PL.
+            portfolio_recs = [r for r in recommendations if r.scope == "PORTFOLIO"]
+            actionable_other = sorted(
+                [
+                    r for r in recommendations
+                    if r.scope != "PORTFOLIO"
+                    and (r.action in {"SILNE KUP", "KUP", "SPRZEDAJ"} or r.protective_override)
+                ],
+                key=lambda r: (1 if r.protective_override else 0, abs(r.combined_score)),
+                reverse=True,
+            )[:4]
+            selected_for_llm = (portfolio_recs + actionable_other)[:10]
+
             batch_payload = []
-            for rec in recommendations:
+            for rec in selected_for_llm:
                 t = tech_signals[rec.coingecko_id]
                 c = cog_signals[rec.coingecko_id]
                 h_obj = holding_by_id.get(rec.coingecko_id)

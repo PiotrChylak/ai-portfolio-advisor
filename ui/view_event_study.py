@@ -38,6 +38,7 @@ from ui.styles import (
     apply_chart_theme,
     format_usd,
     get_help_text,
+    is_dark_theme,
     render_help_popover,
     render_html_safe,
     render_kpi_card,
@@ -64,33 +65,49 @@ def _is_social_marker(m) -> bool:
 
 
 def _render_assumptions_table_html(assumptions) -> str:
-    """Buduje przejrzystą tabelę Swiss Soft z checklistą założeń przed testem t-Studenta."""
-    badge_styles = {
-        "good": ("rgba(10, 122, 62, 0.12)", "#075C2E", "#0A7A3E"),
-        "warn": ("rgba(212, 136, 6, 0.16)", "#7A4B00", "#D48806"),
-        "bad": ("rgba(196, 18, 48, 0.11)", "#9E0B24", "#C41230"),
-    }
+    """Buduje przejrzystą tabelę Swiss Soft z checklistą założeń przed testem t-Studenta (Light & Dark Glass)."""
+    dark = is_dark_theme()
+    badge_styles = (
+        {
+            "good": ("rgba(16, 185, 129, 0.18)", "#6EE7B7", "#34D399"),
+            "warn": ("rgba(245, 158, 11, 0.20)", "#FDE68A", "#FBBF24"),
+            "bad": ("rgba(244, 63, 94, 0.20)", "#FDA4AF", "#FB7185"),
+        }
+        if dark
+        else {
+            "good": ("rgba(10, 122, 62, 0.12)", "#075C2E", "#0A7A3E"),
+            "warn": ("rgba(212, 136, 6, 0.16)", "#7A4B00", "#D48806"),
+            "bad": ("rgba(196, 18, 48, 0.11)", "#9E0B24", "#C41230"),
+        }
+    )
+    default_badge = ("rgba(255,255,255,0.08)", "#E2E8F0", "#94A3B8") if dark else ("#EFEFEA", "#18181B", "#3F3F46")
     rows_html: list[str] = []
     for idx, chk in enumerate(assumptions):
-        bg, fg, bdr = badge_styles.get(chk.tone, ("#EFEFEA", "#18181B", "#3F3F46"))
-        row_bg = "#FFFFFF" if idx % 2 == 0 else "#F8F8F5"
+        bg, fg, bdr = badge_styles.get(chk.tone, default_badge)
+        if dark:
+            row_bg = "rgba(18, 23, 35, 0.72)" if idx % 2 == 0 else "rgba(255, 255, 255, 0.03)"
+        else:
+            row_bg = "#FFFFFF" if idx % 2 == 0 else "#F8F8F5"
         rows_html.append(
-            f"<tr style='background:{row_bg};border-bottom:1px solid #DCDCD4;'>"
-            f"<td style='padding:10px 10px;font-weight:800;color:#0A0A0A;vertical-align:top;width:21%;'>{html_lib.escape(chk.name)}</td>"
-            f"<td style='padding:10px 8px;font-family:JetBrains Mono,Consolas,monospace;font-size:0.76rem;color:#3F3F46;vertical-align:top;white-space:nowrap;'>{html_lib.escape(chk.scope)}</td>"
-            f"<td style='padding:10px 8px;font-family:JetBrains Mono,Consolas,monospace;font-size:0.78rem;font-weight:700;color:#0A0A0A;vertical-align:top;'>{html_lib.escape(chk.statistic)}</td>"
-            f"<td style='padding:10px 8px;font-family:JetBrains Mono,Consolas,monospace;font-size:0.76rem;color:#18181B;vertical-align:top;'>{html_lib.escape(chk.p_value)}</td>"
+            f"<tr style='background:{row_bg};border-bottom:1px solid var(--sw-hair);'>"
+            f"<td style='padding:10px 10px;font-weight:800;color:var(--sw-ink);vertical-align:top;width:21%;'>{html_lib.escape(chk.name)}</td>"
+            f"<td style='padding:10px 8px;font-family:JetBrains Mono,Consolas,monospace;font-size:0.76rem;color:var(--sw-muted);vertical-align:top;white-space:nowrap;'>{html_lib.escape(chk.scope)}</td>"
+            f"<td style='padding:10px 8px;font-family:JetBrains Mono,Consolas,monospace;font-size:0.78rem;font-weight:700;color:var(--sw-ink);vertical-align:top;'>{html_lib.escape(chk.statistic)}</td>"
+            f"<td style='padding:10px 8px;font-family:JetBrains Mono,Consolas,monospace;font-size:0.76rem;color:var(--sw-body);vertical-align:top;'>{html_lib.escape(chk.p_value)}</td>"
             f"<td style='padding:10px 8px;vertical-align:top;white-space:nowrap;'>"
-            f"<span style='display:inline-block;padding:2px 8px;background:{bg};color:{fg};border:1px solid {bdr};border-left:4px solid {bdr};font-family:JetBrains Mono,Consolas,monospace;font-size:0.72rem;font-weight:800;letter-spacing:0.04em;'>{html_lib.escape(chk.status)}</span>"
+            f"<span style='display:inline-block;padding:2px 8px;border-radius:6px;background:{bg};color:{fg};border:1px solid {bdr};border-left:4px solid {bdr};font-family:JetBrains Mono,Consolas,monospace;font-size:0.72rem;font-weight:800;letter-spacing:0.04em;'>{html_lib.escape(chk.status)}</span>"
             f"</td>"
-            f"<td style='padding:10px 10px;font-size:0.83rem;line-height:1.45;color:#18181B;vertical-align:top;'>{html_lib.escape(chk.interpretation)}</td>"
+            f"<td style='padding:10px 10px;font-size:0.83rem;line-height:1.45;color:var(--sw-body);vertical-align:top;'>{html_lib.escape(chk.interpretation)}</td>"
             f"</tr>"
         )
 
+    hdr_bg = "rgba(11, 15, 25, 0.94)" if dark else "#111111"
+    hdr_fg = "#FDE68A" if dark else "#FFFFFF"
     return (
-        "<div style='overflow-x:auto;border:1px solid #111111;background:#FFFFFF;margin-bottom:14px;'>"
+        "<div style='overflow-x:auto;border:1px solid var(--sw-hair);border-radius:13px;"
+        "background:var(--sw-surface);backdrop-filter:blur(16px);box-shadow:var(--sw-glass-shadow);margin-bottom:14px;'>"
         "<table style='width:100%;border-collapse:collapse;font-size:0.84rem;'>"
-        "<thead><tr style='background:#111111;color:#FFFFFF;'>"
+        f"<thead><tr style='background:{hdr_bg};color:{hdr_fg};'>"
         "<th style='padding:9px 10px;text-align:left;font-size:0.72rem;text-transform:uppercase;letter-spacing:0.07em;'>Założenie przed testem t</th>"
         "<th style='padding:9px 8px;text-align:left;font-size:0.72rem;text-transform:uppercase;letter-spacing:0.07em;'>Zakres</th>"
         "<th style='padding:9px 8px;text-align:left;font-size:0.72rem;text-transform:uppercase;letter-spacing:0.07em;'>Statystyka</th>"
@@ -177,8 +194,8 @@ def render_econometric_event_study_tab(db: DatabaseManager, cycle: AnalysisCycle
         render_html_safe(
             f'<div class="crypto-inline-hdr" style="margin:0;">'
             f'{render_crypto_icon_img(sym, size=24)}'
-            f'<span style="font-size:1.02rem;font-weight:900;color:#0A0A0A;">{html_lib.escape(sym)}</span>'
-            f'<span style="font-size:0.86rem;color:#3F3F46;font-weight:600;">{html_lib.escape(name_pl)} · badanie statystyczne</span>'
+            f'<span style="font-size:1.02rem;font-weight:900;color:var(--sw-ink);">{html_lib.escape(sym)}</span>'
+            f'<span style="font-size:0.86rem;color:var(--sw-muted);font-weight:600;">{html_lib.escape(name_pl)} · badanie statystyczne</span>'
             f'</div>'
         )
 
@@ -244,31 +261,33 @@ def render_econometric_event_study_tab(db: DatabaseManager, cycle: AnalysisCycle
     combined_news, has_real_news = _collect_chart_news_pool(db, cycle, selected_asset, name_pl, es_daily_df)
 
     ev_analyzer = EventStudyAnalyzer()
+    # Metodologiczna czystość Event Study: gdy dostępne są prawdziwe wiadomości, badamy wyłącznie
+    # egzogeniczne zdarzenia informacyjne (bez wstrzykiwania ruchów cenowych PRICE_MOVE -> brak błędu selekcji).
     pool_markers = ev_analyzer.build_event_markers(
         es_daily_df,
         combined_news,
         asset_id=selected_asset,
         max_markers=36,
         include_demo=not has_real_news,
-        always_include_last_days=3,
-        include_major_moves=True,
+        always_include_last_days=0 if has_real_news else 3,
+        include_major_moves=not has_real_news,
         max_per_day=1,
     )
 
     if sample_filter == "Tylko negatywne i spadki":
         filtered_markers = [
             m for m in pool_markers
-            if m.sentiment_label == "NEGATIVE" or m.gpr_adjusted_score <= -0.10 or m.daily_move_pct <= -2.0
+            if m.sentiment_label == "NEGATIVE" or m.gpr_adjusted_score <= -0.10
         ]
     elif sample_filter == "Tylko pozytywne i wzrosty":
         filtered_markers = [
             m for m in pool_markers
-            if m.sentiment_label == "POSITIVE" or m.gpr_adjusted_score >= 0.10 or m.daily_move_pct >= 2.0
+            if m.sentiment_label == "POSITIVE" or m.gpr_adjusted_score >= 0.10
         ]
     elif sample_filter == "Geopolityczne i duże ruchy":
         filtered_markers = [
             m for m in pool_markers
-            if m.is_geopolitical or m.source_type == "PRICE_MOVE" or abs(m.daily_move_pct) >= 3.0 or "GPR" in m.reason_tag.upper()
+            if m.is_geopolitical or "GPR" in m.reason_tag.upper() or (not has_real_news and m.source_type == "PRICE_MOVE")
         ]
     else:
         filtered_markers = list(pool_markers)
@@ -393,22 +412,21 @@ def render_econometric_event_study_tab(db: DatabaseManager, cycle: AnalysisCycle
     st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
 
     # 2. Podsumowanie metodologiczne i wniosek z testów
-    v_border = "#0A7A3E" if (res.t_test_fully_valid and res.p_student_caar < 0.05) else ("#D48806" if not res.t_test_fully_valid else "#111111")
+    v_border = "var(--sw-green)" if (res.t_test_fully_valid and res.p_student_caar < 0.05) else ("var(--sw-gold)" if not res.t_test_fully_valid else "var(--sw-ink)")
     render_html_safe(
-        f"<div style='background:#FFFFFF;border:1px solid #111111;border-left:5px solid {v_border};padding:12px 15px;margin-bottom:14px;'>"
+        f"<div style='background:var(--sw-surface);backdrop-filter:blur(16px);border:1px solid var(--sw-hair);"
+        f"border-left:5px solid {v_border};border-radius:13px;box-shadow:var(--sw-glass-shadow);padding:12px 16px;margin-bottom:14px;'>"
         f"<div style='display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;'>"
-        f"<span style='font-size:0.75rem;font-weight:900;text-transform:uppercase;letter-spacing:0.08em;color:#0A0A0A;'>Wniosek metodologiczny · Hipoteza zerowa CAAR = 0</span>"
-        f"<span style='font-family:JetBrains Mono,Consolas,monospace;font-size:0.74rem;font-weight:800;padding:2px 8px;background:#F4F4EE;border:1px solid #111111;color:#0A0A0A;'>AR dnia 0: {res.aar_day0_pct:+.2f}% · t={res.t_aar_day0:+.2f} · p={res.p_aar_day0:.4f}</span>"
+        f"<span style='font-size:0.75rem;font-weight:900;text-transform:uppercase;letter-spacing:0.08em;color:var(--sw-ink);'>Wniosek metodologiczny · Hipoteza zerowa CAAR = 0</span>"
+        f"<span style='font-family:JetBrains Mono,Consolas,monospace;font-size:0.74rem;font-weight:800;padding:2px 8px;border-radius:6px;background:var(--sw-surface-alt);border:1px solid var(--sw-hair);color:var(--sw-ink);'>AR dnia 0: {res.aar_day0_pct:+.2f}% · t={res.t_aar_day0:+.2f} · p={res.p_aar_day0:.4f}</span>"
         f"</div>"
-        f"<div style='font-size:0.87rem;line-height:1.55;color:#18181B;'>{html_lib.escape(res.verdict_summary)}</div>"
+        f"<div style='font-size:0.87rem;line-height:1.55;color:var(--sw-body);'>{html_lib.escape(res.verdict_summary)}</div>"
         f"</div>"
     )
 
     # 3. Formalna checklista weryfikacji założeń PRZED testem t-Studenta
     render_html_safe(
         '<div class="section-title">1. Weryfikacja założeń przed testem t-Studenta</div>'
-        '<div class="section-caption">Zanim zinterpretujesz test t-Studenta, sprawdź normalność rozkładu CAR, '
-        'skośność i kurtozę, warunki regresji OLS, heteroskedastyczność oraz wpływ obserwacji odstających.</div>'
         + _render_assumptions_table_html(res.assumptions)
     )
 
@@ -441,11 +459,11 @@ def render_econometric_event_study_tab(db: DatabaseManager, cycle: AnalysisCycle
             )
         )
         fig_prof.add_hline(y=0, line_color="#111111", line_width=1, opacity=0.6)
-        apply_chart_theme(fig_prof, height=350, title=f"Profil reakcji AAR i CAAR w oknie [{ev_win[0]:+d}, {ev_win[1]:+d}]")
-        fig_prof.update_yaxes(title_text="Ponadprzeciętna stopa zwrotu (%)")
+        apply_chart_theme(fig_prof, height=375, title=f"Profil reakcji AAR i CAAR [{ev_win[0]:+d}, {ev_win[1]:+d}]")
+        fig_prof.update_yaxes(title_text="Zwrot ponadprzeciętny (%)")
         fig_prof.update_layout(
-            margin=dict(l=48, r=18, t=78, b=42),
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+            margin=dict(l=52, r=16, t=54, b=82),
+            legend=dict(orientation="h", yanchor="top", y=-0.26, xanchor="left", x=0),
         )
         st.plotly_chart(fig_prof, width="stretch")
 
@@ -503,15 +521,15 @@ def render_econometric_event_study_tab(db: DatabaseManager, cycle: AnalysisCycle
         fig_dist.add_vline(x=0.0, line_color="#3F3F46", line_dash="dot", line_width=1.2)
         apply_chart_theme(
             fig_dist,
-            height=350,
-            title=f"Rozkład CAR (Skośność={res.car_skewness:+.2f}, Kurtoza={res.car_excess_kurtosis:+.2f})",
+            height=375,
+            title=f"Rozkład CAR (Skośn.={res.car_skewness:+.2f}, Kurt.={res.car_excess_kurtosis:+.2f})",
         )
-        fig_dist.update_xaxes(title_text="Skumulowany ponadprzeciętny zwrot CAR (%)")
+        fig_dist.update_xaxes(title_text="Skumulowany zwrot CAR (%)")
         fig_dist.update_yaxes(title_text="Liczba zdarzeń")
         fig_dist.update_layout(
             barmode="stack",
-            margin=dict(l=48, r=18, t=78, b=46),
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+            margin=dict(l=52, r=16, t=54, b=86),
+            legend=dict(orientation="h", yanchor="top", y=-0.28, xanchor="left", x=0),
         )
         st.plotly_chart(fig_dist, width="stretch")
 
@@ -693,8 +711,8 @@ def render_chart_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None) -> 
         render_html_safe(
             f'<div class="crypto-inline-hdr" style="margin:0;">'
             f'{render_crypto_icon_img(sym, size=24)}'
-            f'<span style="font-size:1.05rem;font-weight:900;color:#0A0A0A;">{sym}</span>'
-            f'<span style="font-size:0.88rem;color:#3F3F46;font-weight:600;">{name_pl} · okno {days_window} dni</span>'
+            f'<span style="font-size:1.05rem;font-weight:900;color:var(--sw-ink);">{sym}</span>'
+            f'<span style="font-size:0.88rem;color:var(--sw-muted);font-weight:600;">{name_pl} · okno {days_window} dni</span>'
             f'</div>'
         )
 
@@ -1069,8 +1087,6 @@ def render_chart_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None) -> 
     if markers:
         render_html_safe(
             f'<div class="section-title">Zdarzenia na wykresie · {len(markers)} znaczników</div>'
-            '<div class="section-caption">Znaczniki obejmują ostatnie 3 sesje oraz dni najsilniejszych wzrostów i spadków. '
-            'Kolumny AR +1D i CAR +3D pokazują ponadprzeciętną reakcję ceny po zdarzeniu.</div>'
         )
         ev_rows = [
             {

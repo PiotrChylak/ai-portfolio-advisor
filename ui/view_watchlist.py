@@ -51,11 +51,7 @@ def render_watchlist_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None)
     # 1. Górny pasek: wyszukiwarka dowolnego aktywa + pomoc
     h_left, h_right = st.columns([4.0, 1.2])
     with h_left:
-        render_html_safe(
-            '<div class="section-title">Śledzone aktywa i sygnały rynkowe</div>'
-            '<div class="section-caption">Zaznaczaj lub odznaczaj pozycje z listy propozycji albo wyszukaj dowolną kryptowalutę, '
-            'którą Agent ma analizować w kolejnych cyklach.</div>'
-        )
+        render_html_safe('<div class="section-title">Śledzone aktywa i sygnały rynkowe</div>')
     with h_right:
         render_help_popover(
             ["technical_score", "sentiment_nlp", "combined_score", "confidence", "safe_haven"],
@@ -300,7 +296,7 @@ def render_watchlist_tab(db: DatabaseManager, cycle: AnalysisCycleResult | None)
             render_html_safe(
                 f'<div class="crypto-inline-hdr" style="margin-bottom:6px;">'
                 f'{render_crypto_icon_img(chosen.symbol, size=24)}'
-                f'<strong style="font-size:1.02rem;color:#0A0A0A;">{html.escape(chosen.symbol)}</strong>'
+                f'<strong style="font-size:1.02rem;color:var(--sw-ink);">{html.escape(chosen.symbol)}</strong>'
                 f'{render_action_badge(chosen.action, chosen.protective_override, is_gemini=is_gemini_rationale(chosen.rationale))}'
                 f'<span class="pill pill-soft">{format_usd(chosen.current_price)}</span>'
                 f'<span class="pill pill-soft">{html.escape(rule_pl)}</span>'

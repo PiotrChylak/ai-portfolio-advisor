@@ -736,11 +736,7 @@ def _render_nlp_lab(db: DatabaseManager) -> None:
     finbert_ready = is_finbert_cached()
     gemini_ready = bool(get_gemini_api_key())
 
-    render_html_safe(
-        '<div class="section-title">Laboratorium porównawcze modeli NLP</div>'
-        '<div class="section-caption">Porównaj na tej samej próbie najnowszych nagłówków szybkość, rozkład klas oraz zgodność trzech silników sentymentu: '
-        'deterministycznego Leksykonu, lokalnego FinBERTa oraz kontekstowego Google Gemini.</div>'
-    )
+    render_html_safe('<div class="section-title">Laboratorium porównawcze modeli NLP</div>')
 
     s1, s2, s3 = st.columns(3, gap="medium")
     with s1:
@@ -842,7 +838,7 @@ def _render_nlp_lab(db: DatabaseManager) -> None:
 
     if not bench.summary_df.empty:
         st.markdown("##### Podsumowanie wydajności i rozkładu sentymentu")
-        st.dataframe(bench.summary_df, width="stretch", hide_index=True)
+        st.dataframe(style_signals_dataframe(bench.summary_df), width="stretch", hide_index=True)
 
     if not bench.headlines_df.empty:
         st.markdown("##### Porównanie ocen dla poszczególnych nagłówków")

@@ -5,17 +5,29 @@ Minimalistyczny, nieprzeładowany układ z globalnym czatem AI widocznym w każd
 
 from __future__ import annotations
 
+import html
+import time
+
 import streamlit as st
+import streamlit.components.v1 as components
 
 from agents.brain import BrainAgent
+from config import get_active_session_db_path
 from database.db_manager import DatabaseManager
 from modules.sell_simulator import collect_active_alerts
+from ui.ai_summary_box import (
+    clear_active_page_ai_summaries,
+    ensure_fallback_page_summary,
+    get_active_page_summary_meta,
+    open_active_page_ai_summary_dialog,
+)
 from ui.chat_widget import open_ai_chat_dialog
 from ui.sidebar import render_sidebar
-from ui.styles import inject_custom_css, render_html_safe, svg_icon
+from ui.styles import APP_SEGMENTS, inject_custom_css, render_html_safe, svg_icon
 from ui.top_tickers import render_top_tickers
 from ui.view_architecture_flow import render_architecture_flow_tab
 from ui.view_backtesting import render_backtesting_tab
+from ui.view_decision_rules import render_decision_rules_tab
 from ui.view_event_study import render_chart_tab, render_econometric_event_study_tab
 from ui.view_market_radar import render_market_radar_tab
 from ui.view_opportunities import render_opportunities_tab
@@ -26,7 +38,7 @@ from ui.view_watchlist import render_watchlist_tab
 
 
 st.set_page_config(
-    page_title="Doradca Portfelowy AI",
+    page_title="Doradca Portfelowy",
     page_icon=":material/query_stats:",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -52,9 +64,84 @@ def _run_agent_cycle(db: DatabaseManager, params: dict) -> None:
         st.session_state["last_cycle"] = result
 
 
+def _render_floating_glass_dock(active_page: str) -> str:
+    """
+    Stale widoczna, pływająca pionowa kapsuła Liquid Glass przy lewej krawędzi obszaru roboczego:
+    - w spoczynku wąska (~58 px) wyspa z samymi idealnie wyśrodkowanymi ikonami,
+    - po najechaniu płynnie wysuwa pełne nazwy modułów po prawej stronie ikon,
+    - utrzymana w jasnej, spójnej kolorystyce aplikacji i oddzielona od panelu sterowania portfelem.
+    """
+    with st.container(key="floating_glass_dock"):
+        for seg in APP_SEGMENTS:
+            is_active = active_page == seg["key"]
+            if st.button(
+                seg["label"],
+                icon=f":material/{seg['icon']}:",
+                type="primary" if is_active else "secondary",
+                width="stretch",
+                key=f"nav_{seg['key']}",
+            ):
+                if active_page != seg["key"]:
+                    st.session_state["active_page"] = seg["key"]
+                    st.rerun()
+    return str(st.session_state.get("active_page", active_page) or "overview")
+
+
+def _scroll_page_to_top(active_page: str) -> None:
+    """Resetuje przewinięcie głównego kontenera Streamlit na samą górę po przełączeniu modułu."""
+    nonce = int(time.time() * 1000)
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            const page = {active_page!r};
+            const ts = {nonce};
+            function scrollTopNow() {{
+                try {{
+                    const doc = window.parent.document;
+                    const targets = [
+                        doc.querySelector('[data-testid="stMain"]'),
+                        doc.querySelector('section.main'),
+                        doc.querySelector('[data-testid="stAppViewContainer"]'),
+                        doc.documentElement,
+                        doc.body
+                    ];
+                    for (const el of targets) {{
+                        if (el) {{
+                            el.scrollTop = 0;
+                            if (typeof el.scrollTo === 'function') {{
+                                el.scrollTo({{ top: 0, left: 0, behavior: 'instant' }});
+                            }}
+                        }}
+                    }}
+                    window.parent.scrollTo(0, 0);
+                }} catch (e) {{}}
+            }}
+            scrollTopNow();
+            setTimeout(scrollTopNow, 80);
+            setTimeout(scrollTopNow, 240);
+        }})();
+        </script>
+        """,
+        height=0,
+    )
+
+
 def main() -> None:
-    inject_custom_css()
-    db = DatabaseManager()
+    db = DatabaseManager(db_path=get_active_session_db_path())
+    st.session_state["ui_theme"] = "light"
+
+    valid_keys = {seg["key"] for seg in APP_SEGMENTS}
+    active_page = str(st.session_state.get("active_page", "overview") or "overview")
+    if active_page not in valid_keys:
+        active_page = "overview"
+        st.session_state["active_page"] = active_page
+
+    prev_page = st.session_state.get("_prev_active_page")
+    page_just_changed = prev_page is not None and prev_page != active_page
+    st.session_state["_prev_active_page"] = active_page
+
+    inject_custom_css(active_segment=active_page, theme="light")
     params = render_sidebar(db)
 
     force_refresh = bool(st.session_state.pop("force_run_cycle", False))
@@ -63,90 +150,91 @@ def main() -> None:
 
     cycle = st.session_state.get("last_cycle")
 
+    # Stale widoczna pływająca pionowa kapsuła Liquid Glass po lewej stronie (oddzielona od panelu bocznego)
+    active_page = _render_floating_glass_dock(active_page)
+
+    # Przypięty, zablurowany górny pasek szklany z minimalistycznym logo, tytułem i statusami
+    mode_badge = "Portfel Demo" if (not cycle or cycle.wallet_mode == "DEMO") else f"{cycle.wallet_mode} · tylko odczyt"
+    unread_count = int(collect_active_alerts(db, cycle)["total_count"])
+    alert_chip = (
+        f'<span class="tb-chip alert"><span class="tb-dot-red"></span>Alerty: {unread_count}</span>'
+        if unread_count
+        else ""
+    )
+    render_html_safe(
+        '<div class="app-topbar">'
+        '<div class="tb-left">'
+        '<div class="tb-brand-mark" aria-hidden="true"><span class="tb-brand-ico"></span></div>'
+        '<div class="tb-brand-text">'
+        '<div class="tb-title-row">'
+        '<span class="tb-title">Doradca Portfelowy<span class="tb-gold-dot"></span></span>'
+        '</div>'
+        '<div class="tb-sub">Wieloagentowy system doradczy</div>'
+        '</div>'
+        '</div>'
+        '<div class="tb-right">'
+        f'<span class="tb-chip" title="{html.escape(mode_badge)}">{svg_icon("lock")}<span class="tb-chip-txt">{html.escape(mode_badge)}</span></span>'
+        f'{alert_chip}'
+        '</div>'
+        '</div>'
+    )
+
     # Górne samoprzewijalne paski informacyjne (można je też ukryć w Ustawieniach zaawansowanych)
     if params.get("show_top_tickers", True):
         render_top_tickers(db, cycle, offline_mode=bool(params.get("offline_mode", False)))
 
-    # Spójny nagłówek na pełną szerokość (ten sam zdeduplikowany licznik co w panelu „Aktywne alerty”)
-    mode_badge = "Portfel Demo" if (not cycle or cycle.wallet_mode == "DEMO") else f"{cycle.wallet_mode} · tylko odczyt"
-    unread_count = int(collect_active_alerts(db, cycle)["total_count"])
-    alert_chip = (
-        f'<span class="status-chip alert">{svg_icon("alert", "#C41230")}Alerty: {unread_count}</span>'
-        if unread_count
-        else ""
-    )
+    # Wyczyść rejestr kontekstów Streszczenia AI przed wyrenderowaniem aktywnej zakładki
+    clear_active_page_ai_summaries()
 
-    render_html_safe(
-        f'<div class="app-hero"><div>'
-        f'<div class="app-hero-kicker">Wieloagentowy system doradczy · tryb tylko do odczytu</div>'
-        f'<div class="app-hero-title">Doradca Portfelowy AI<span class="accent-dot"></span></div>'
-        f'<div class="app-hero-sub">Analiza rynku, sentyment wiadomości i wsparcie decyzji inwestycyjnych</div></div>'
-        f'<div class="status-row"><span class="status-chip">{svg_icon("lock")}{mode_badge}</span>{alert_chip}</div></div>'
-    )
-
-    # Pływający przycisk Agenta AI w prawym dolnym rogu (widoczny na każdej zakładce, nigdy nie rozrywa nagłówka)
-    if st.button(
-        "Zapytaj Agenta AI",
-        type="primary",
-        icon=":material/smart_toy:",
-        key="floating_ai_chat_btn",
-        help="Otwórz okno czatu z Agentem Doradczym AI z dowolnej zakładki.",
-    ):
-        open_ai_chat_dialog(db, cycle)
-
-    (
-        tab_overview,
-        tab_opportunities,
-        tab_watchlist,
-        tab_paper,
-        tab_chart,
-        tab_event_study,
-        tab_news,
-        tab_backtest,
-        tab_reports,
-        tab_how_it_works,
-    ) = st.tabs([
-        ":material/account_balance_wallet: Portfel",
-        ":material/bolt: Okazje",
-        ":material/visibility: Śledzone",
-        ":material/science: Symulator",
-        ":material/candlestick_chart: Wykres",
-        ":material/functions: Event Study",
-        ":material/public: Newsy i Makro",
-        ":material/query_stats: Backtest",
-        ":material/mail: Raporty",
-        ":material/hub: Jak działa AI?",
-    ])
-
-    with tab_overview:
+    # Renderowanie wyłącznie aktywnego modułu wybranego z paska Liquid Glass
+    if active_page == "overview":
+        render_overview_tab(db, cycle)
+    elif active_page == "opportunities":
+        render_opportunities_tab(db, cycle, offline_mode=bool(params.get("offline_mode", False)))
+    elif active_page == "watchlist":
+        render_watchlist_tab(db, cycle)
+    elif active_page == "paper":
+        render_paper_trading_tab(db, cycle)
+    elif active_page == "chart":
+        render_chart_tab(db, cycle)
+    elif active_page == "event_study":
+        render_econometric_event_study_tab(db, cycle)
+    elif active_page == "news":
+        render_market_radar_tab(db, cycle)
+    elif active_page == "backtest":
+        render_backtesting_tab(db, cycle)
+    elif active_page == "rules":
+        render_decision_rules_tab(db, cycle)
+    elif active_page == "reports":
+        render_reports_and_settings_tab(db, cycle, offline_mode=bool(params.get("offline_mode", False)))
+    elif active_page == "how_it_works":
+        render_architecture_flow_tab(db, cycle)
+    else:
         render_overview_tab(db, cycle)
 
-    with tab_opportunities:
-        render_opportunities_tab(db, cycle, offline_mode=bool(params.get("offline_mode", False)))
+    # Kontekstowe pływające przyciski AI w prawym dolnym rogu: Streszczenie AI (dla aktualnej strony) + Czat AI
+    ensure_fallback_page_summary(active_page, db, cycle)
+    ai_sum_meta = get_active_page_summary_meta(active_page)
+    with st.container(key="floating_ai_dock"):
+        if st.button(
+            ai_sum_meta["button_label"],
+            type="secondary",
+            icon=":material/auto_awesome:",
+            key="floating_ai_summary_btn",
+            help=ai_sum_meta["help_text"],
+        ):
+            open_active_page_ai_summary_dialog(active_page)
+        if st.button(
+            "Zapytaj Agenta AI",
+            type="primary",
+            icon=":material/smart_toy:",
+            key="floating_ai_chat_btn",
+            help="Otwórz okno czatu z Agentem Doradczym AI z dowolnej zakładki.",
+        ):
+            open_ai_chat_dialog(db, cycle)
 
-    with tab_watchlist:
-        render_watchlist_tab(db, cycle)
-
-    with tab_paper:
-        render_paper_trading_tab(db, cycle)
-
-    with tab_chart:
-        render_chart_tab(db, cycle)
-
-    with tab_event_study:
-        render_econometric_event_study_tab(db, cycle)
-
-    with tab_news:
-        render_market_radar_tab(db, cycle)
-
-    with tab_backtest:
-        render_backtesting_tab(db, cycle)
-
-    with tab_reports:
-        render_reports_and_settings_tab(db, cycle, offline_mode=bool(params.get("offline_mode", False)))
-
-    with tab_how_it_works:
-        render_architecture_flow_tab(db, cycle)
+    if page_just_changed:
+        _scroll_page_to_top(active_page)
 
 
 if __name__ == "__main__":

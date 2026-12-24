@@ -157,8 +157,9 @@ def collect_active_alerts(db: Any, cycle: Any | None) -> dict[str, Any]:
     # 2. Ostrzeżenie behawioralne — efekt dyspozycji (PnL)
     disp_msg = str(getattr(risk, "disposition_effect_warning", "") or "").strip() if risk is not None else ""
     if disp_msg:
-        # Klucz oparty na wykrytych symbolach w komunikacie (stabilny przy drobnych zmianach kursu, reaguje na zmianę składu)
-        disp_key = f"DISPOSITION:{disp_msg[:64]}"
+        # Hash całego komunikatu (uwzględnia wszystkie wymienione symbole, nie tylko pierwsze 64 znaki)
+        import hashlib
+        disp_key = f"DISPOSITION:{hashlib.sha1(disp_msg.encode('utf-8')).hexdigest()[:16]}"
         if disp_key not in dismissed_set:
             live_alerts.append(
                 {

@@ -38,11 +38,7 @@ def render_paper_trading_tab(db: DatabaseManager, cycle: AnalysisCycleResult | N
 
     h_l, h_r = st.columns([4.0, 1.2])
     with h_l:
-        render_html_safe(
-            '<div class="section-title">Symulator zakupów testowych</div>'
-            '<div class="section-caption">Wpisz, jakie aktywo i za ile chcesz przetestować — system śledzi jego zachowanie '
-            'i porównuje wynik z rekomendacjami Agenta AI wobec pasywnego trzymania.</div>'
-        )
+        render_html_safe('<div class="section-title">Symulator zakupów testowych</div>')
     with h_r:
         render_help_popover(
             ["decision_outcome", "protective_override", "bps", "hitl"],
@@ -362,10 +358,7 @@ def render_paper_trading_tab(db: DatabaseManager, cycle: AnalysisCycleResult | N
         st.caption("Dla pozycji dodanych z dzisiejszą datą wykres porównawczy AI vs Buy & Hold będzie narastał wraz z kolejnymi dniami notowań.")
 
     # 5. Przejrzysta tabela pozycji testowych
-    render_html_safe(
-        '<div class="section-title">Aktywne pozycje testowe</div>'
-        '<div class="section-caption">Porównanie każdej wpisanej transzy z osobna wraz z bieżącym stanem ekspozycji AI i liczbą reinwestycji.</div>'
-    )
+    render_html_safe('<div class="section-title">Aktywne pozycje testowe</div>')
     tbl_rows = [
         {
             "Ikona": get_crypto_icon_data_uri(e.symbol),

@@ -234,15 +234,26 @@ class CoinGeckoMarketProvider(MarketDataProvider):
             return None
         try:
             limit = int(min(365, max(days + 2, 95)))
-            resp = requests.get(
-                "https://api.binance.com/api/v3/klines",
-                params={"symbol": pair, "interval": "1d", "limit": limit},
-                headers={"User-Agent": "AI-Portfolio-Agent/1.0"},
-                timeout=self.timeout,
-            )
-            if resp.status_code != 200:
-                if resp.status_code in {418, 429, 451}:
-                    self._binance_tripped = True
+            resp = None
+            for base_url in ("https://data-api.binance.vision", "https://api.binance.com"):
+                try:
+                    r = requests.get(
+                        f"{base_url}/api/v3/klines",
+                        params={"symbol": pair, "interval": "1d", "limit": limit},
+                        headers={"User-Agent": "AI-Portfolio-Agent/1.0"},
+                        timeout=self.timeout,
+                    )
+                    if r.status_code == 200:
+                        resp = r
+                        break
+                    if r.status_code == 451:
+                        continue  # geoblokada regionu (np. US Cloud Run) -> spróbuj drugiego mirrora
+                    if r.status_code in {418, 429}:
+                        self._binance_tripped = True
+                        return None
+                except Exception:
+                    continue
+            if resp is None:
                 return None
             klines = resp.json()
             if not isinstance(klines, list) or len(klines) < 10:
@@ -381,6 +392,9 @@ class FearGreedProvider:
                             }
                         )
                     if rows:
+                        # API alternative.me zwraca dane od najnowszych do najstarszych — sortujemy rosnąco po dacie,
+                        # aby ostatni element (rows[-1]) był ZAWSZE dzisiejszym odczytem Fear & Greed.
+                        rows.sort(key=lambda r: r["date_str"])
                         return rows
             except Exception:
                 pass
@@ -1251,7 +1265,7 @@ def search_market_assets(query: str, local_catalog: dict[str, dict[str, Any]] | 
     return results
 
 
-def _has_network_access(host: str = "api.binance.com", port: int = 443, timeout_sec: float = 2.0) -> bool:
+def _has_network_access(host: str = "data-api.binance.vision", port: int = 443, timeout_sec: float = 2.0) -> bool:
     """Szybki test łączności na wątku daemon (nie blokuje DNS na Windows ani zamykania procesu)."""
     import socket
     import threading
