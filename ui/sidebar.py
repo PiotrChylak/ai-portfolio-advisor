@@ -335,14 +335,9 @@ def _reset_session_for_profile_switch() -> None:
 
 @st.dialog("Profil użytkownika", width="small")
 def open_profile_dialog(db: DatabaseManager) -> None:
-    """Obsługuje logowanie, tworzenie trwałego profilu (Cloud Storage / lokalnie) oraz zarządzanie kontem."""
+    """Obsługuje logowanie, tworzenie trwałego profilu oraz zarządzanie kontem."""
     mgr = get_profile_manager()
     active_prof = st.session_state.get("active_profile")
-    storage_desc = (
-        "Google Cloud Storage (trwały zapis w chmurze)"
-        if mgr.is_gcs
-        else "Lokalny magazyn profili (`database/profiles/`)"
-    )
 
     if isinstance(active_prof, dict) and active_prof.get("profile_id"):
         pid = str(active_prof["profile_id"])
@@ -352,7 +347,7 @@ def open_profile_dialog(db: DatabaseManager) -> None:
         sync_lbl = f"{last_sync[:16].replace('T', ' ')} UTC" if last_sync else "po kolejnym zapisie"
 
         st.markdown(f"#### @{disp}")
-        st.caption(f"**Magazyn:** {storage_desc}  \n**Ostatnia synchronizacja:** `{sync_lbl}`")
+        st.caption(f"**Ostatnia synchronizacja:** `{sync_lbl}`")
         if sync_info.get("error"):
             st.warning(f"Ostatnia synchronizacja nie powiodła się: {sync_info['error']}")
 
@@ -399,12 +394,6 @@ def open_profile_dialog(db: DatabaseManager) -> None:
                     else:
                         st.error(msg_ch)
         return
-
-    st.caption(
-        f"**Magazyn profili:** {storage_desc}. "
-        "Zaloguj się lub utwórz własny profil, aby Twój portfel, Symulator (Paper Trading), "
-        "decyzje HITL, śledzone aktywa i raporty były dostępne przy każdym kolejnym powrocie."
-    )
 
     tab_login, tab_reg = st.tabs(["Zaloguj się", "Utwórz trwały profil"])
 

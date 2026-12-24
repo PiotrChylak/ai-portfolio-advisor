@@ -1761,15 +1761,20 @@ def inject_custom_css(active_segment: str = "overview", theme: str | None = None
             height: 62px !important;
             z-index: 999990 !important;
         }
+        header[data-testid="stHeader"] [data-testid="stToolbar"] {
+            pointer-events: none !important;
+        }
         header[data-testid="stHeader"] button,
-        header[data-testid="stHeader"] a {
+        header[data-testid="stHeader"] a,
+        [data-testid="stExpandSidebarButton"] {
             pointer-events: auto !important;
         }
-        /* Ukrycie paska narzędzi deweloperskich Streamlit (Deploy + menu ⋮) zarówno lokalnie, jak i na Cloud Run */
-        [data-testid="stToolbar"],
+        /* Ukrycie wyłącznie prawych narzędzi deweloperskich Streamlit (Deploy + menu ⋮) — przycisk wysuwania paska bocznego po lewej pozostaje widoczny */
         [data-testid="stToolbarActions"],
         [data-testid="stAppDeployButton"],
+        .stAppDeployButton,
         [data-testid="stMainMenu"],
+        #MainMenu,
         div[data-testid="stDecoration"] {
             display: none !important;
             visibility: hidden !important;

@@ -12,7 +12,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from agents.brain import BrainAgent
-from config import GCS_BUCKET_NAME, IS_CLOUD_RUN, get_active_session_db_path
+from config import get_active_session_db_path
 from database.db_manager import DatabaseManager
 from modules.sell_simulator import collect_active_alerts
 from ui.ai_summary_box import (
@@ -184,27 +184,21 @@ def main() -> None:
     with st.container(key="topbar_profile_dock"):
         if isinstance(active_prof, dict) and active_prof.get("profile_id"):
             p_name = str(active_prof.get("display_name") or active_prof.get("username") or "Profil")
-            p_store = "Google Cloud Storage" if active_prof.get("storage_backend") == "gcs" else "Zapis lokalny"
             if st.button(
                 f"@{p_name}",
                 icon=":material/manage_accounts:",
                 type="secondary",
                 key="topbar_profile_btn",
-                help=f"Trwały profil @{p_name} ({p_store}). Kliknij, aby zsynchronizować, zmienić hasło, pobrać kopię bazy lub wylogować.",
+                help=f"Profil @{p_name}. Kliknij, aby zsynchronizować, zmienić hasło, pobrać kopię bazy lub wylogować.",
             ):
                 open_profile_dialog(db)
         else:
-            prof_help = (
-                "Tryb Gość (sesja tymczasowa). Zaloguj się lub utwórz trwały profil w Google Cloud Storage, aby zachować portfel, Symulator i historię HITL."
-                if (IS_CLOUD_RUN or bool(GCS_BUCKET_NAME))
-                else "Zaloguj się lub utwórz własny profil, aby rozdzielić portfele i zapisywać kopie bazy."
-            )
             if st.button(
                 "Zaloguj / Utwórz profil",
                 icon=":material/account_circle:",
                 type="primary",
                 key="topbar_profile_btn",
-                help=prof_help,
+                help="Zaloguj się lub utwórz własny profil, aby trwale zachować portfel, Symulator i historię decyzji.",
             ):
                 open_profile_dialog(db)
 
