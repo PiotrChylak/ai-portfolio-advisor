@@ -1,29 +1,42 @@
-# Lekki obraz produkcyjny pod Google Cloud Run (Always-Free Tier)
+# Obraz produkcyjny pod Google Cloud Run z pełną hybrydą FinBERT + Gemini (2 GiB RAM / 2 vCPU).
+# Używa lekkiego PyTorch CPU-only (~200 MB bez sterowników CUDA) i zapisuje zoptymalizowane wagi
+# ProsusAI/finbert (safetensors) bezpośrednio w /app/models/finbert podczas budowania obrazu.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
+    FINBERT_LOCAL_DIR=/app/models/finbert \
+    TOKENIZERS_PARALLELISM=false \
     FINBERT_ALLOW_DOWNLOAD=false \
-    NLP_PROVIDER=auto \
+    NLP_PROVIDER=finbert_gemini \
     STREAMLIT_SERVER_HEADLESS=true \
     STREAMLIT_BROWSER_GATHER_USAGE_STATS=false \
     PORT=8080
 
 WORKDIR /app
 
-# Zależności systemowe tylko minimalne (certyfikaty TLS)
+# Minimalne zależności systemowe (certyfikaty TLS)
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Najpierw zależności Pythona (lepsze cache'owanie warstw Docker/Cloud Build)
+# 1. Lekki PyTorch CPU-only (~200 MB zamiast ~2.2 GB z CUDA) + zależności aplikacji
 COPY requirements-cloud.txt ./
-RUN pip install --no-cache-dir -r requirements-cloud.txt
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch>=2.6.0,<3.0.0" \
+    && pip install --no-cache-dir -r requirements-cloud.txt
 
-# Kopiujemy wyłącznie kod aplikacji (bez .env, .venv i lokalnych baz SQLite — wykluczone w .dockerignore)
+# 2. Pobranie i zapisanie ProsusAI/finbert w formacie safetensors + natychmiastowe usunięcie cache pobierania
+RUN HF_HOME=/tmp/hf_dl python -c "from transformers import AutoTokenizer, AutoModelForSequenceClassification; \
+    tok = AutoTokenizer.from_pretrained('ProsusAI/finbert'); \
+    mdl = AutoModelForSequenceClassification.from_pretrained('ProsusAI/finbert'); \
+    tok.save_pretrained('/app/models/finbert'); \
+    mdl.save_pretrained('/app/models/finbert', safe_serialization=True)" \
+    && rm -rf /tmp/hf_dl
+
+# 3. Kod aplikacji (bez .env, .venv i lokalnych baz SQLite — wykluczone w .dockerignore)
 COPY . .
 
-# Uruchomienie bez uprawnień roota + bezpieczne prawa zapisu do /tmp (sesje, profile GCS i cache SQLite)
+# 4. Uruchomienie bez uprawnień roota + prawa zapisu do /tmp (sesje, profile GCS i cache SQLite)
 RUN useradd -m -u 1000 appuser \
     && mkdir -p /app/database /tmp/ai_advisor_sessions /tmp/ai_advisor_profiles \
     && chown -R appuser:appuser /app /tmp/ai_advisor_sessions /tmp/ai_advisor_profiles

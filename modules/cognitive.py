@@ -635,6 +635,9 @@ class LexiconSentimentAnalyzer(SentimentProvider):
         return any(w in NEGATIONS for w in prefix_words[-3:])
 
 
+_FINBERT_SENTIMENT_CACHE: dict[str, tuple[float, str]] = {}
+
+
 class FinBERTSentimentAnalyzer(SentimentProvider):
     """
     Specjalistyczny model finansowy FinBERT (Araci, 2019; ProsusAI/finbert).
@@ -655,10 +658,19 @@ class FinBERTSentimentAnalyzer(SentimentProvider):
     def engine_name(self) -> str:
         return "finbert" if FinBERTSentimentAnalyzer._cached_pipeline is not None else "lexicon (finbert-fallback)"
 
-    def _is_model_cached_locally(self) -> bool:
-        """Szybkie (<1ms) sprawdzenie cache HuggingFace przed kosztownym importem PyTorch/Transformers."""
-        import os
+    def _resolve_local_model_dir(self) -> str:
+        """Zwraca ścieżkę do wbudowanego w obraz katalogu FinBERT (np. `/app/models/finbert`), jeśli istnieje."""
+        local_dir = os.getenv("FINBERT_LOCAL_DIR", "").strip()
+        if local_dir and os.path.isfile(os.path.join(local_dir, "config.json")):
+            return local_dir
+        if os.path.isdir(self.model_name) and os.path.isfile(os.path.join(self.model_name, "config.json")):
+            return self.model_name
+        return ""
 
+    def _is_model_cached_locally(self) -> bool:
+        """Szybkie (<1ms) sprawdzenie wbudowanego katalogu lub cache HuggingFace przed kosztownym importem PyTorch."""
+        if self._resolve_local_model_dir():
+            return True
         hf_home = os.getenv("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface")
         hub_dir = os.getenv("HUGGINGFACE_HUB_CACHE") or os.path.join(hf_home, "hub")
         folder_name = "models--" + self.model_name.replace("/", "--")
@@ -679,15 +691,24 @@ class FinBERTSentimentAnalyzer(SentimentProvider):
 
         FinBERTSentimentAnalyzer._init_attempted = True
         try:
+            import torch
             from transformers import AutoModelForSequenceClassification, AutoTokenizer, pipeline
 
-            local_only = not self.allow_download
-            tokenizer = AutoTokenizer.from_pretrained(self.model_name, local_files_only=local_only)
-            model = AutoModelForSequenceClassification.from_pretrained(self.model_name, local_files_only=local_only)
+            try:
+                torch.set_num_threads(min(2, os.cpu_count() or 2))
+            except Exception:
+                pass
+            local_dir = self._resolve_local_model_dir()
+            load_target = local_dir or self.model_name
+            local_only = True if local_dir else (not self.allow_download)
+            tokenizer = AutoTokenizer.from_pretrained(load_target, local_files_only=local_only)
+            model = AutoModelForSequenceClassification.from_pretrained(load_target, local_files_only=local_only)
+            model.eval()
             FinBERTSentimentAnalyzer._cached_pipeline = pipeline(
                 "text-classification",
                 model=model,
                 tokenizer=tokenizer,
+                device=-1,
                 top_k=None,
                 truncation=True,
                 max_length=256,
@@ -698,22 +719,73 @@ class FinBERTSentimentAnalyzer(SentimentProvider):
             FinBERTSentimentAnalyzer._init_error = str(exc)
             return False
 
+    @staticmethod
+    def _parse_pipeline_output(raw_item: Any) -> tuple[float, str]:
+        scores_list = raw_item[0] if (isinstance(raw_item, list) and raw_item and isinstance(raw_item[0], list)) else raw_item
+        if isinstance(scores_list, dict):
+            scores_list = [scores_list]
+        probs = {str(item["label"]).lower(): float(item["score"]) for item in (scores_list or []) if isinstance(item, dict)}
+        score = probs.get("positive", 0.0) - probs.get("negative", 0.0)
+        score = float(max(-1.0, min(1.0, score)))
+        label = "POSITIVE" if score >= 0.12 else ("NEGATIVE" if score <= -0.12 else "NEUTRAL")
+        return round(score, 4), label
+
     def score_text(self, text: str) -> tuple[float, str]:
         if not text or not text.strip():
             return 0.0, "NEUTRAL"
+        ck = _sentiment_cache_key(text)
+        cached = _FINBERT_SENTIMENT_CACHE.get(ck)
+        if cached is not None:
+            return cached
         if not self._ensure_loaded():
             return self._fallback.score_text(text)
 
         try:
             outputs = FinBERTSentimentAnalyzer._cached_pipeline(text[:512])
-            scores_list = outputs[0] if outputs and isinstance(outputs[0], list) else outputs
-            probs = {item["label"].lower(): float(item["score"]) for item in scores_list}
-            score = probs.get("positive", 0.0) - probs.get("negative", 0.0)
-            score = float(max(-1.0, min(1.0, score)))
-            label = "POSITIVE" if score >= 0.12 else ("NEGATIVE" if score <= -0.12 else "NEUTRAL")
-            return round(score, 4), label
+            res = self._parse_pipeline_output(outputs)
+            if len(_FINBERT_SENTIMENT_CACHE) > 2048:
+                _FINBERT_SENTIMENT_CACHE.clear()
+            _FINBERT_SENTIMENT_CACHE[ck] = res
+            return res
         except Exception:
             return self._fallback.score_text(text)
+
+    def score_batch(self, texts: list[str], batch_size: int = 16) -> list[tuple[float, str]]:
+        """Szybkie wsadowe ocenianie na CPU z pamięcią podręczną L1 (3–4× szybciej niż pętla po 1 nagłówku)."""
+        if not texts:
+            return []
+        if not self._ensure_loaded():
+            return [self._fallback.score_text(t) for t in texts]
+
+        results: list[tuple[float, str] | None] = [None] * len(texts)
+        missing_idx: list[int] = []
+        missing_texts: list[str] = []
+        for idx, txt in enumerate(texts):
+            if not (txt or "").strip():
+                results[idx] = (0.0, "NEUTRAL")
+                continue
+            ck = _sentiment_cache_key(txt)
+            hit = _FINBERT_SENTIMENT_CACHE.get(ck)
+            if hit is not None:
+                results[idx] = hit
+            else:
+                missing_idx.append(idx)
+                missing_texts.append(txt[:512])
+
+        if missing_texts:
+            try:
+                raw_outputs = FinBERTSentimentAnalyzer._cached_pipeline(missing_texts, batch_size=max(1, int(batch_size)))
+                if len(_FINBERT_SENTIMENT_CACHE) > 2048:
+                    _FINBERT_SENTIMENT_CACHE.clear()
+                for idx, raw_out in zip(missing_idx, raw_outputs):
+                    parsed = self._parse_pipeline_output(raw_out)
+                    results[idx] = parsed
+                    _FINBERT_SENTIMENT_CACHE[_sentiment_cache_key(texts[idx])] = parsed
+            except Exception:
+                for idx in missing_idx:
+                    results[idx] = self.score_text(texts[idx])
+
+        return [r if r is not None else self._fallback.score_text(texts[i]) for i, r in enumerate(results)]
 
 
 _GEMINI_SENTIMENT_CACHE: dict[str, tuple[float, str]] = {}
@@ -987,7 +1059,7 @@ class FinBERTGeminiEnsembleAnalyzer(SentimentProvider):
         weight_gemini: float = 0.45,
         allow_finbert_download: bool = FINBERT_ALLOW_DOWNLOAD,
         api_key: str | None = None,
-        model_name: str = GEMINI_MODEL_NAME,
+        model_name: str = GEMINI_LITE_MODEL_NAME,
         offline_mode: bool = False,
         finbert_provider: FinBERTSentimentAnalyzer | None = None,
         gemini_provider: GeminiSentimentAnalyzer | None = None,
@@ -1047,13 +1119,17 @@ class FinBERTGeminiEnsembleAnalyzer(SentimentProvider):
         self._last_gemini_active = gem_res is not None
         return self._combine(fb_res, gem_res, text)
 
-    def score_batch(self, texts: list[str], chunk_size: int = 12, max_uncached: int = 36) -> list[tuple[float, str]]:
+    def score_batch(self, texts: list[str], chunk_size: int = 16, max_uncached: int = 24) -> list[tuple[float, str]]:
         if not texts:
             return []
         fb_ready = self.finbert._ensure_loaded()
-        fb_results: list[tuple[float, str] | None] = (
-            [self.finbert.score_text(t) for t in texts] if fb_ready else [None] * len(texts)
-        )
+        if fb_ready:
+            if isinstance(self.finbert, FinBERTSentimentAnalyzer):
+                fb_results: list[tuple[float, str] | None] = list(self.finbert.score_batch(texts))
+            else:
+                fb_results = [self.finbert.score_text(t) for t in texts]
+        else:
+            fb_results = [None] * len(texts)
         gem_results = self.gemini.score_batch_raw(texts, chunk_size=chunk_size, max_uncached=max_uncached)
         self._last_finbert_active = fb_ready
         self._last_gemini_active = any(r is not None for r in gem_results)
@@ -1068,8 +1144,12 @@ def build_sentiment_provider(
     allow_finbert_download: bool = FINBERT_ALLOW_DOWNLOAD,
     offline_mode: bool = False,
 ) -> SentimentProvider:
-    """Fabryka dostawców NLP umożliwiająca łatwą zmianę silnika z UI lub .env."""
-    selected = (mode or NLP_PROVIDER or "auto").lower().strip()
+    """
+    Fabryka dostawców NLP umożliwiająca łatwą zmianę silnika z UI lub .env.
+    Tryb domyślny ('auto' / 'finbert_gemini') automatycznie wybiera najlepszą dostępną konfigurację:
+    FinBERT + Gemini (55%/45%) → FinBERT → Google Gemini → Leksykon.
+    """
+    selected = (mode or NLP_PROVIDER or "finbert_gemini").lower().strip()
     if selected == "lexicon":
         return LexiconSentimentAnalyzer()
     if selected == "finbert":
@@ -1081,10 +1161,21 @@ def build_sentiment_provider(
             allow_finbert_download=allow_finbert_download,
             offline_mode=offline_mode,
         )
-    # Tryb 'auto': preferuje lokalnie dostępnego FinBERTa, w przeciwnym razie szybki leksykon
+    # Tryb 'auto': wybiera najlepszy dostępny model (FinBERT+Gemini -> FinBERT -> Gemini -> Leksykon)
     fb = FinBERTSentimentAnalyzer(allow_download=allow_finbert_download)
-    if fb._ensure_loaded():
+    fb_ok = fb._ensure_loaded()
+    gem = GeminiSentimentAnalyzer(offline_mode=offline_mode)
+    gem_ok = gem.is_available()
+    if fb_ok and gem_ok:
+        return FinBERTGeminiEnsembleAnalyzer(
+            finbert_provider=fb,
+            gemini_provider=gem,
+            offline_mode=offline_mode,
+        )
+    if fb_ok:
         return fb
+    if gem_ok:
+        return gem
     return LexiconSentimentAnalyzer()
 
 

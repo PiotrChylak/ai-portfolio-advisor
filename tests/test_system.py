@@ -919,6 +919,40 @@ class TestMultiAgentPortfolioSystem(unittest.TestCase):
         self.assertAlmostEqual(res_fb[0][0], 0.80, places=4)
         self.assertEqual(ens_fb_only.engine_name, "finbert (gemini-fallback)")
 
+        # 4. Tryb 'auto' wybiera najlepszą dostępną kaskadę: FinBERT+Gemini -> FinBERT -> Gemini -> Leksykon
+        from modules.cognitive import FinBERTSentimentAnalyzer, LexiconSentimentAnalyzer
+
+        with patch.object(FinBERTSentimentAnalyzer, "_ensure_loaded", return_value=True), \
+             patch.object(GeminiSentimentAnalyzer, "is_available", return_value=True):
+            self.assertIsInstance(build_sentiment_provider("auto", offline_mode=False), FinBERTGeminiEnsembleAnalyzer)
+        with patch.object(FinBERTSentimentAnalyzer, "_ensure_loaded", return_value=False), \
+             patch.object(GeminiSentimentAnalyzer, "is_available", return_value=True):
+            self.assertIsInstance(build_sentiment_provider("auto", offline_mode=False), GeminiSentimentAnalyzer)
+        with patch.object(FinBERTSentimentAnalyzer, "_ensure_loaded", return_value=False), \
+             patch.object(GeminiSentimentAnalyzer, "is_available", return_value=False):
+            self.assertIsInstance(build_sentiment_provider("auto", offline_mode=True), LexiconSentimentAnalyzer)
+
+        # 5. Wsadowe ocenianie z cache L1 w FinBERTSentimentAnalyzer.score_batch
+        from modules.cognitive import _FINBERT_SENTIMENT_CACHE
+
+        _FINBERT_SENTIMENT_CACHE.clear()
+        mock_pipe = MagicMock(return_value=[
+            [{"label": "positive", "score": 0.90}, {"label": "negative", "score": 0.05}, {"label": "neutral", "score": 0.05}],
+            [{"label": "positive", "score": 0.10}, {"label": "negative", "score": 0.80}, {"label": "neutral", "score": 0.10}],
+        ])
+        fb_batch = FinBERTSentimentAnalyzer(allow_download=False)
+        with patch.object(FinBERTSentimentAnalyzer, "_ensure_loaded", return_value=True), \
+             patch.object(FinBERTSentimentAnalyzer, "_cached_pipeline", mock_pipe):
+            b1 = fb_batch.score_batch(["ETF inflows surge", "Major exchange hack"])
+            self.assertAlmostEqual(b1[0][0], 0.85, places=4)
+            self.assertEqual(b1[0][1], "POSITIVE")
+            self.assertAlmostEqual(b1[1][0], -0.70, places=4)
+            self.assertEqual(b1[1][1], "NEGATIVE")
+            # Ponowne wywołanie na tych samych tekstach trafia w 100% w cache L1 (bez wywołania pipeline)
+            b2 = fb_batch.score_batch(["ETF inflows surge", "Major exchange hack"])
+            self.assertEqual(b1, b2)
+            self.assertEqual(mock_pipe.call_count, 1)
+
     def test_custom_demo_portfolio_and_sell_simulator(self) -> None:
         from core.models import AssetHolding
         from modules.sell_simulator import simulate_portfolio_sale

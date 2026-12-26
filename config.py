@@ -345,8 +345,8 @@ X_TRENDING_QUERIES = [
 # ==========================================
 # 5. KONFIGURACJA MODUŁU NLP / AI (Rozdz. 2.3.2)
 # ==========================================
-# Dostępne tryby: "auto" (FinBERT jeśli dostępny lokalnie, inaczej lexicon), "finbert", "lexicon", "gemini"
-NLP_PROVIDER = os.getenv("NLP_PROVIDER", "auto").lower()
+# Dostępne tryby: "finbert_gemini" (domyślna hybryda 55/45 z automatycznym fallbackiem), "auto", "finbert", "gemini", "lexicon"
+NLP_PROVIDER = os.getenv("NLP_PROVIDER", "finbert_gemini").lower()
 FINBERT_MODEL_NAME = os.getenv("FINBERT_MODEL_NAME", "ProsusAI/finbert")
 FINBERT_ALLOW_DOWNLOAD = os.getenv("FINBERT_ALLOW_DOWNLOAD", "false").lower() == "true"
 

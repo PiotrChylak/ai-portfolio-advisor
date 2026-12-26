@@ -680,17 +680,17 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
                         )
 
         with st.expander("Ustawienia zaawansowane", expanded=False, icon=":material/tune:"):
-            nlp_options = ["auto", "finbert_gemini", "finbert", "gemini", "lexicon"]
-            saved_nlp_mode = str(db.get_setting("nlp_mode", "auto") or "auto")
+            nlp_options = ["finbert_gemini", "auto", "finbert", "gemini", "lexicon"]
+            saved_nlp_mode = str(db.get_setting("nlp_mode", "finbert_gemini") or "finbert_gemini")
             if saved_nlp_mode not in nlp_options:
-                saved_nlp_mode = "auto"
+                saved_nlp_mode = "finbert_gemini"
             nlp_mode = st.selectbox(
                 "Silnik analizy wiadomości",
                 options=nlp_options,
                 index=nlp_options.index(saved_nlp_mode),
                 format_func=lambda x: {
+                    "finbert_gemini": "FinBERT + Gemini (domyślny)",
                     "auto": "Automatyczny",
-                    "finbert_gemini": "FinBERT + Gemini",
                     "finbert": "FinBERT",
                     "gemini": "Google Gemini",
                     "lexicon": "Leksykon",

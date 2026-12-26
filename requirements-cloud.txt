@@ -1,6 +1,6 @@
-# Lekki zestaw zależności pod Google Cloud Run (Free Tier <= 512 MiB / 1 GiB RAM, obraz ~320 MB).
-# Celowo pomija ciężkie pakiety PyTorch/Transformers (FinBERT używany lokalnie w badaniach z requirements.txt),
-# a na Cloud Run korzysta z lekkiego silnika Leksykon + Google Gemini API (z cache SQLite i strażnikiem limitów).
+# Zestaw zależności pod Google Cloud Run z hybrydą FinBERT + Gemini (2 GiB RAM / 2 vCPU).
+# Lekki PyTorch CPU-only (~200 MB zamiast ~2.2 GB z CUDA) instalowany jest bezpośrednio w Dockerfile
+# z indeksu https://download.pytorch.org/whl/cpu, a wagi ProsusAI/finbert są zaszyte w obrazie.
 requests>=2.31.0
 pandas>=2.2.0
 numpy>=1.26.0
@@ -12,3 +12,5 @@ streamlit>=1.45.0
 xlrd>=2.0.1
 openpyxl>=3.1.2
 google-cloud-storage>=2.18.0
+transformers>=4.44.0
+safetensors>=0.4.3
