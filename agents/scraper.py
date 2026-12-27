@@ -441,10 +441,16 @@ class GeopoliticalRiskProvider(GPRProvider):
       2) Skalibrowane proxy tekstowe z realnych nagłówków RSS (gdy plik oficjalny jest niedostępny).
     """
 
+    _last_download_attempt_ts: float = 0.0
+
     def __init__(self, rolling_window: int = GPR_ROLLING_WINDOW, offline_mode: bool = False):
         self.rolling_window = rolling_window
         self.offline_mode = offline_mode
-        self.local_csv_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "database", "gpr_daily.csv")
+        self.bundled_csv_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "database", "gpr_daily.csv")
+        if os.getenv("K_SERVICE", "").strip():
+            self.local_csv_path = os.path.join("/tmp", "ai_advisor_gpr_daily.csv")
+        else:
+            self.local_csv_path = self.bundled_csv_path
 
     @staticmethod
     def _parse_gpr_dataframe(raw_df: pd.DataFrame, rolling_window: int, source_tag: str) -> pd.DataFrame | None:
@@ -466,10 +472,13 @@ class GeopoliticalRiskProvider(GPRProvider):
         return out
 
     def download_official_gpr(self, db: DatabaseManager | None = None) -> tuple[bool, str, pd.DataFrame | None]:
-        """Pobiera oficjalny plik data_gpr_daily_recent.xls ze strony M. Iacoviello i zapisuje lokalnie."""
+        """Pobiera oficjalny plik data_gpr_daily_recent.xls ze strony M. Iacoviello i zapisuje w cache CSV."""
+        GeopoliticalRiskProvider._last_download_attempt_ts = time.time()
         try:
             resp = requests.get(GPR_DATA_URL, headers={"User-Agent": "AI-Portfolio-Agent/1.0"}, timeout=15)
             resp.raise_for_status()
+            if len(resp.content) > 15 * 1024 * 1024:
+                return False, "Oficjalny plik GPR przekracza bezpieczny limit rozmiaru (15 MB).", None
             return self.ingest_gpr_bytes(resp.content, "data_gpr_daily_recent.xls", db=db, source_tag="caldara_iacoviello_official")
         except Exception as exc:
             return False, f"Nie udało się pobrać oficjalnego pliku GPR: {exc}", None
@@ -479,9 +488,9 @@ class GeopoliticalRiskProvider(GPRProvider):
         raw_bytes: bytes,
         filename: str,
         db: DatabaseManager | None = None,
-        source_tag: str = "caldara_iacoviello_upload",
+        source_tag: str = "caldara_iacoviello_official",
     ) -> tuple[bool, str, pd.DataFrame | None]:
-        """Parsuje plik .xls lub .csv Caldary-Iacoviello, zapisuje cache CSV oraz aktualizuje SQLite."""
+        """Parsuje oficjalny plik .xls lub .csv Caldary-Iacoviello, zapisuje cache CSV oraz aktualizuje SQLite."""
         try:
             low_name = (filename or "").lower()
             if low_name.endswith(".xls"):
@@ -495,7 +504,7 @@ class GeopoliticalRiskProvider(GPRProvider):
             if parsed is None:
                 return False, "Plik nie zawiera wymaganych kolumn (np. date/DAY oraz GPRD/GPR).", None
 
-            os.makedirs(os.path.dirname(self.local_csv_path), exist_ok=True)
+            os.makedirs(os.path.dirname(os.path.abspath(self.local_csv_path)), exist_ok=True)
             parsed[["date", "gpr"]].to_csv(self.local_csv_path, index=False)
 
             if db is not None:
@@ -517,26 +526,39 @@ class GeopoliticalRiskProvider(GPRProvider):
             return False, f"Błąd odczytu pliku GPR ({filename}): {exc}", None
 
     def fetch_gpr_series(self, news_items: list[NewsItem] | None = None) -> pd.DataFrame:
-        # 1. Jeśli plik lokalny istnieje i jest świeży (< 24h), użyj go od razu
-        if os.path.isfile(self.local_csv_path):
-            try:
-                file_age_h = (time.time() - os.path.getmtime(self.local_csv_path)) / 3600.0
-                if file_age_h > 24.0 and not self.offline_mode:
-                    ok, _, fresh_df = self.download_official_gpr()
-                    if ok and fresh_df is not None:
-                        return fresh_df
-                cdf = pd.read_csv(self.local_csv_path)
-                parsed = self._parse_gpr_dataframe(cdf, self.rolling_window, "caldara_iacoviello_official")
-                if parsed is not None:
-                    return parsed
-            except Exception:
-                pass
+        # 1. Na starcie (lub gdy cache w /tmp / lokalnie starszy niż 6h albo data ostatniego odczytu nie jest aktualna)
+        #    próbujemy pobrać najnowszy oficjalny plik Caldary-Iacoviello (z cooldownem 60 min między próbami).
+        cache_path = self.local_csv_path if os.path.isfile(self.local_csv_path) else (
+            self.bundled_csv_path if os.path.isfile(self.bundled_csv_path) else ""
+        )
+        now_ts = time.time()
+        should_try_online = False
+        cached_parsed: pd.DataFrame | None = None
 
-        # 2. Brak lokalnego pliku -> spróbuj pobrać oficjalny plik Caldary-Iacoviello (jeśli online)
-        if not self.offline_mode:
-            ok, _, downloaded = self.download_official_gpr()
-            if ok and downloaded is not None:
-                return downloaded
+        if cache_path:
+            try:
+                cdf = pd.read_csv(cache_path)
+                cached_parsed = self._parse_gpr_dataframe(cdf, self.rolling_window, "caldara_iacoviello_official")
+                file_age_h = (now_ts - os.path.getmtime(cache_path)) / 3600.0
+                latest_date_str = str(cached_parsed.iloc[-1]["date"]) if (cached_parsed is not None and not cached_parsed.empty) else ""
+                yesterday_str = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+                is_stale_content = bool(latest_date_str and latest_date_str < yesterday_str)
+                # Jeśli używamy pliku zapakowanego w obrazie (nie z /tmp) lub dane są nieświeże / starsze niż 6h -> spróbuj pobrać
+                if (cache_path != self.local_csv_path) or file_age_h > 6.0 or is_stale_content:
+                    should_try_online = True
+            except Exception:
+                should_try_online = True
+        else:
+            should_try_online = True
+
+        cooldown_ok = (now_ts - GeopoliticalRiskProvider._last_download_attempt_ts) >= 3600.0
+        if should_try_online and not self.offline_mode and cooldown_ok:
+            ok, _, fresh_df = self.download_official_gpr()
+            if ok and fresh_df is not None:
+                return fresh_df
+
+        if cached_parsed is not None:
+            return cached_parsed
 
         # 3. Fallback: skalibrowane proxy z nagłówków RSS wokół normy 100 pkt
         days = 60

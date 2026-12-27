@@ -78,7 +78,7 @@ flowchart TD
 ### `agents/` — Warstwa agentowa MAS
 | Plik | Rola |
 |---|---|
-| `agents/scraper.py` | **Agent 1 (Akwizycji):** `BinanceOHLCProvider` (domyślnie globalny mirror `https://data-api.binance.vision` z fallbackiem na `api.binance.com` — odporność na HTTP 451 w chmurze), `CoinGeckoMarketProvider`, `FearGreedProvider` (sortowany chronologicznie rosnąco, aby `rows[-1]` był zawsze dzisiejszym odczytem), `GeopoliticalRiskProvider` (oficjalny `.xls`/`.csv` GPR z fallbackiem lokalnym), `RSSNewsProvider`, `BlueskySocialProvider`, `MastodonSocialProvider`, `RedditSocialProvider` (OAuth2), `XSocialProvider` (API v2). |
+| `agents/scraper.py` | **Agent 1 (Akwizycji):** `BinanceOHLCProvider` (domyślnie globalny mirror `https://data-api.binance.vision` z fallbackiem na `api.binance.com` — odporność na HTTP 451 w chmurze), `CoinGeckoMarketProvider`, `FearGreedProvider` (sortowany chronologicznie rosnąco, aby `rows[-1]` był zawsze dzisiejszym odczytem), `GeopoliticalRiskProvider` (automatyczne pobieranie oficjalnego `.xls` Caldary & Iacoviello co 6 h z buforowaniem w `/tmp` na Cloud Run, limitem 15 MB i bez niebezpiecznego uploadu plików od użytkowników), `RSSNewsProvider`, `BlueskySocialProvider`, `MastodonSocialProvider`, `RedditSocialProvider` (OAuth2), `XSocialProvider` (API v2). |
 | `agents/brain.py` | **Agent 2 (Orkiestrator):** `BrainAgent.run_full_cycle()` (opakowany w `with self.db.batch_sync():`) koordynuje Tor A (portfel użytkownika: wycena, VaR/CVaR, HHI, korelacje, CAPM, reguły SL/TP, efekt dyspozycji) oraz Tor B (aktywa śledzone i bezpieczne przystanie PAXG/USDT), wywołuje analizę NLP+GPR, Matrycę Decyzyjną, wsadowy generator uzasadnień Gemini oraz alerty. |
 
 ### `modules/` — Silniki obliczeniowe, NLP, decyzyjne i raportowe

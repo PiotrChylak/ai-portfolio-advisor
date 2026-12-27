@@ -11,7 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from agents.brain import AnalysisCycleResult
-from config import ALERT_RECIPIENT_EMAIL, REPORT_TIMES, get_smtp_server_config
+from config import ALERT_RECIPIENT_EMAIL, IS_CLOUD_RUN, REPORT_TIMES, get_smtp_server_config
 from database.db_manager import DatabaseManager
 from modules.notifier import EmailSMTPChannel, NotificationManager
 from ui.crypto_icons import get_crypto_icon_data_uri
@@ -72,7 +72,18 @@ def render_reports_and_settings_tab(
 
         c1, c2, c3 = st.columns(3, gap="medium")
         with c1:
-            render_kpi_card("Harmonogram raportów", " / ".join(REPORT_TIMES), "Dwa raporty zbiorcze dziennie")
+            if IS_CLOUD_RUN:
+                render_kpi_card(
+                    "Tryb raportowania",
+                    "Na żądanie",
+                    "Generuj i wysyłaj raport w dowolnym momencie poniżej",
+                )
+            else:
+                render_kpi_card(
+                    "Harmonogram raportów",
+                    " / ".join(REPORT_TIMES),
+                    "Automatycznie przez worker.py lub na żądanie poniżej",
+                )
         with c2:
             render_kpi_card(
                 "Odbiorca e-mail",

@@ -420,10 +420,16 @@ def render_market_radar_tab(db: DatabaseManager, cycle: AnalysisCycleResult | No
                     help_text=get_help_text("fear_greed"),
                 )
             with mk4:
+                latest_gpr_date = str(gpr_df.iloc[-1]["date_str"]) if (not gpr_df.empty and "date_str" in gpr_df.columns) else ""
+                gpr_src_sub = (
+                    f"Caldara & Iacoviello · {latest_gpr_date}"
+                    if (is_official_gpr and latest_gpr_date)
+                    else ("Caldara & Iacoviello" if is_official_gpr else (active_gpr_src or "gpr_news_proxy"))
+                )
                 render_kpi_card(
                     "Źródło GPR",
                     "Oficjalny XLS" if is_official_gpr else "Proxy RSS",
-                    "Caldara & Iacoviello" if is_official_gpr else (active_gpr_src or "gpr_news_proxy"),
+                    gpr_src_sub,
                     tone="good" if is_official_gpr else "warn",
                 )
             st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
@@ -454,11 +460,15 @@ def render_market_radar_tab(db: DatabaseManager, cycle: AnalysisCycleResult | No
             st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
 
         with st.expander("Aktualizacja oficjalnego indeksu GPR", expanded=False, icon=":material/download:"):
-            g_col1, g_col2 = st.columns([1.2, 1.8], gap="medium")
+            g_col1, g_col2 = st.columns([2.2, 1.1], vertical_alignment="center")
             with g_col1:
-                st.markdown("**1. Automatyczne pobranie**")
-                st.caption("Pobiera najnowszy dzienny plik z indeksem Caldary i Iacoviello i zapisuje lokalnie.")
-                if st.button("Pobierz oficjalny GPR", type="primary", width="stretch", key="dl_official_gpr"):
+                st.caption(
+                    "Indeks dzienny **GPRD (Caldara & Iacoviello)** jest automatycznie odświeżany w tle z oficjalnego źródła "
+                    "(autorzy publikują nowe odczyty cyklicznie, zwykle co kilka dni roboczych). "
+                    "Możesz też ręcznie wymusić natychmiastowe pobranie najnowszej wersji."
+                )
+            with g_col2:
+                if st.button("Odśwież oficjalny GPR", type="primary", width="stretch", key="dl_official_gpr"):
                     with st.spinner("Pobieranie oficjalnego indeksu GPR..."):
                         ok, msg, _ = GeopoliticalRiskProvider().download_official_gpr(db=db)
                     if ok:
@@ -466,22 +476,6 @@ def render_market_radar_tab(db: DatabaseManager, cycle: AnalysisCycleResult | No
                         st.rerun()
                     else:
                         st.warning(msg)
-            with g_col2:
-                st.markdown("**2. Wgranie pliku lokalnego**")
-                uploaded_gpr = st.file_uploader(
-                    "Wgraj plik GPR",
-                    type=["xls", "xlsx", "csv"],
-                    key="gpr_file_uploader",
-                    label_visibility="collapsed",
-                )
-                if uploaded_gpr is not None:
-                    ok, msg, _ = GeopoliticalRiskProvider().ingest_gpr_bytes(
-                        uploaded_gpr.getvalue(), uploaded_gpr.name, db=db, source_tag="caldara_iacoviello_upload"
-                    )
-                    if ok:
-                        st.success(msg)
-                    else:
-                        st.error(msg)
 
         col_gpr, col_fg = st.columns(2, gap="large")
         with col_gpr:
