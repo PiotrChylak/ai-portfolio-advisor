@@ -133,7 +133,7 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "bullets": [
                     ("Streszczenie AI (prawy dolny róg)", "Zawsze powiązane z aktualnie przeglądaną zakładką — jedno kliknięcie wyświetla zakres analizowanych danych i tłumaczy bieżące tabele lub wykresy na 3–4 krótkie punkty po polsku."),
                     ("Zapytaj Agenta AI", "Globalny czat otwierany w lekkim oknie nad dowolną stroną, mający dostęp do bieżących danych portfela, ryzyka i rekomendacji."),
-                    ("Odświeżanie i wybór silnika NLP", "Przycisk „Odśwież analizę rynku” w panelu bocznym pobiera najnowsze notowania i newsy; w „Ustawieniach zaawansowanych” możesz przełączyć tryb NLP (Automatyczny, FinBERT + Gemini, Gemini, Leksykon)."),
+                    ("Odświeżanie i wybór silnika NLP", "Przycisk „Odśwież analizę rynku” w panelu bocznym pobiera najnowsze notowania i newsy; domyślnym silnikiem jest hybryda FinBERT + Gemini (55/45), a w „Ustawieniach zaawansowanych” możesz przełączyć go także na Automatyczny, FinBERT, Gemini lub Leksykon."),
                 ],
             },
             {
@@ -143,7 +143,7 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "intro": "Zakładka „Portfel” to główne centrum dowodzenia Twoimi pozycjami:",
                 "bullets": [
                     ("Karty KPI i Alerty", "Sprawdź wartość portfela, dzienne ryzyko VaR 95%, koncentrację HHI oraz panel aktywnych alertów, w tym progi Stop-Loss / Take-Profit i ostrzeżenie przed efektem dyspozycji. Każdy alert zamkniesz przyciskiem OK."),
-                    ("Rekomendacje do decyzji", "Rozwiń wybraną pozycję, przeczytaj 4 zwięzłe punkty — wniosek z planem działania, technikę i ryzyko, sentyment i makro oraz warunek zmiany decyzji — i zapisz swój wybór: Zatwierdź, Odrzuć lub Odłóż."),
+                    ("Spersonalizowane rekomendacje do decyzji", "Rozwiń wybraną pozycję, przeczytaj 4 zwięzłe punkty — wniosek i konkretny plan działania dopasowany do udziału pozycji, kwoty redukcji/transzy w USD, płynności i progów SL/TP, technikę i ryzyko, sentyment i makro oraz mierzalny warunek zmiany decyzji (z poziomami cenowymi SMA20/SMA50) — a następnie zapisz swój wybór: Zatwierdź, Odrzuć lub Odłóż."),
                     ("Symulator sprzedaży", "Zanim zmniejszysz pozycję, zasymuluj częściową lub pełną sprzedaż do USDT, złota PAXG lub gotówki Fiat z szacunkiem 19% PIT-38 i zobacz natychmiastowy wpływ na ryzyko portfela."),
                 ],
             },
@@ -160,9 +160,10 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
             {
                 "tag": "KROK 5",
                 "accent": "gold",
-                "title": "Odbieraj raporty e-mail, poznaj działanie modelu i pytaj Agenta AI",
-                "intro": "W zakładce „Raporty” wpisz swój adres e-mail i kliknij „Wygeneruj i wyślij”, aby otrzymać czytelny raport Executive Digest od „Prywatny Doradca Portfelowy” (zoptymalizowany pod telefon i komputer).",
+                "title": "Dopasuj strategię i włącz automatyczne raporty e-mail (08:00 / 20:00)",
+                "intro": "W zakładce „Reguły decyzji” wybierz jeden z 5 gotowych profili strategii (Defensywny, Zbalansowany, Techniczny, Kontrariański, Agresywny) lub dostrój progi ręcznie, a w zakładce „Raporty” ustaw wysyłkę Executive Digest od „Prywatny Doradca Portfelowy”:",
                 "bullets": [
+                    ("Wysyłka ręczna lub automatyczna (08:00 / 20:00)", "Wpisz swój e-mail, wyślij raport na żądanie albo — po zalogowaniu na własny profil — włącz cykliczną wysyłkę automatyczną rano (08:00), wieczorem (20:00) lub dwa razy dziennie (czas polski). System przeliczy w tle dokładnie Twój portfel i Twoje reguły decyzji."),
                     ("Czat z Agentem AI i Streszczenie AI", "Oba pływające przyciski w prawym dolnym rogu działają w każdej zakładce — jednym kliknięciem streścisz bieżący ekran albo dopytasz Agenta o konkretny wskaźnik, ryzyko lub pozycję."),
                     ("Działanie Systemu i Słownik pojęć", "W zakładce „Działanie Systemu” obejrzysz prosty, animowany schemat współpracy modeli na przykładzie Zgodnego wzrostu i Blokady Ochronnej, a pod znakiem zapytania (?) oraz w „Słowniku” sprawdzisz definicję każdej miary."),
                 ],
@@ -173,7 +174,7 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "tag": "PORTFEL · OKAZJE",
                 "accent": "dark",
                 "title": "1–2. Portfel oraz Okazje — codzienne centrum decyzji",
-                "intro": "„Portfel” prezentuje wycenę, średnie ceny zakupu i PnL, ryzyko VaR/CVaR/HHI, alokację, korelacje, Symulator sprzedaży oraz rekomendacje HITL. „Okazje” skanują płynne kryptowaluty z całego rynku w separacji od portfela (wyprzedania, wybicia, filtr Spadającego Noża).",
+                "intro": "„Portfel” prezentuje wycenę, średnie ceny zakupu i PnL, ryzyko VaR/CVaR/HHI, alokację, korelacje, Symulator sprzedaży oraz spersonalizowane rekomendacje HITL (z udziałem %, kwotami w USD i poziomami SMA20/SMA50). „Okazje” skanują płynne kryptowaluty z całego rynku w separacji od portfela (wyprzedania, wybicia, filtr Spadającego Noża).",
             },
             {
                 "tag": "NEWSY · WYKRES · ŚLEDZONE",
@@ -191,7 +192,7 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "tag": "DZIAŁANIE · REGUŁY · RAPORTY",
                 "accent": "gold",
                 "title": "9–11. Działanie Systemu, Reguły decyzji oraz Raporty",
-                "intro": "„Działanie Systemu” obrazowo (animowany schemat + podgląd na żywych danych) tłumaczy współpracę modeli. „Reguły decyzji” służą do strojenia wag Matrycy, progów KUP/SPRZEDAJ, Blokady Ochronnej i limitów alertów. „Raporty” umożliwiają generowanie, podgląd i wysyłkę e-mail oraz audyt decyzji HITL.",
+                "intro": "„Działanie Systemu” obrazowo (animowany schemat + podgląd na żywych danych) tłumaczy współpracę modeli. „Reguły decyzji” oferują 5 gotowych profili strategii, wskaźnik apetytu na ryzyko (0–100) oraz precyzyjne strojenie wag Matrycy, Blokady Ochronnej i alertów. „Raporty” obsługują wysyłkę ręczną i cykliczną (08:00 / 20:00) oraz audyt decyzji HITL.",
             },
         ],
         "Bezpieczeństwo i nadzór": [
@@ -269,9 +270,9 @@ def get_thesis_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "intro": "Powiąż każdy komponent implementacji z teorią z rozdziałów 1–2:",
                 "bullets": [
                     ("Przepływ informacji między modelami", "5 etapów (zrzut/schemat z zakładki „Działanie Systemu”): źródła danych → 3 niezależne modele → Matryca Decyzyjna i Blokada Ochronna → warstwa wyjaśniająca Gemini AI → nadzór człowieka HITL."),
-                    ("Matryca Decyzyjna i Blokada Ochronna", "Formalny zapis wzoru na wynik łączny oraz reguł: Silne Potwierdzenie, Blokada Ochronna (Protective Override) i Rotacja do Safe Haven (konfigurowalnych w osobnym module „Reguły decyzji”)."),
-                    ("Separacja Portfela od Skanera Okazji", "Wyjaśnij, dlaczego ocena posiadanej pozycji (ochrona kapitału, ryzyko portfela, SL/TP) jest oddzielona od oceny punktu wejścia nowego kapitału („Okazje” + filtr Spadającego Noża)."),
-                    ("Bezpieczeństwo, chmura i optymalizacja FinOps", "Tryb Read-Only (blokada kluczy prywatnych HD), sekrety w Secret Manager (Google Cloud Run), trwałe i odizolowane profile użytkowników w Google Cloud Storage (`PBKDF2-HMAC-SHA256`, atomowe snapshoty WAL-safe `sqlite3.backup()`), współdzielony trwały cache AI/SMTP z limitami `maxOutputTokens` i strażnikiem budżetu API, czysty interfejs produkcyjny (`toolbarMode = minimal`) oraz odporny mirror danych rynkowych (`data-api.binance.vision`)."),
+                    ("Matryca Decyzyjna, 5 profili strategii i Blokada Ochronna", "Formalny zapis wzoru na wynik łączny oraz reguł: Silne Potwierdzenie, Blokada Ochronna (Protective Override) i Rotacja do Safe Haven — z 5 profilami strategii (Defensywny, Zbalansowany, Techniczny, Kontrariański, Agresywny) i wskaźnikiem apetytu na ryzyko 0–100 w module „Reguły decyzji”."),
+                    ("Spersonalizowane uzasadnienia XAI i separacja Okazji", "Wyjaśnij, jak generator 4-punktowych rekomendacji łączy obiektywny sygnał rynkowy z realnym kontekstem portfela (udział %, sugerowana kwota redukcji/transzy w USD, dostępna płynność, progi SL/TP i mierzalne poziomy cenowe SMA20/SMA50) oraz dlaczego „Portfel” jest oddzielony od skanera „Okazje”."),
+                    ("Bezpieczeństwo, chmura, raporty 08:00/20:00 i FinOps", "Tryb Read-Only (blokada kluczy prywatnych HD), domyślna hybryda FinBERT + Gemini (55/45) wbudowana w kontener (PyTorch CPU-only + `safetensors`), trwałe profile w Google Cloud Storage (`PBKDF2-HMAC-SHA256`, atomowe snapshoty WAL-safe `sqlite3.backup()`), bezkosztowe cykliczne raporty `08:00/20:00` (Cloud Run Job + Cloud Scheduler z 1× współdzieloną ekstrakcją rynku i idempotentnością 4 h) oraz współdzielony cache AI/SMTP z budżetem FinOps."),
                 ],
             },
             {
@@ -280,8 +281,8 @@ def get_thesis_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "title": "Wartość biznesowa i użyteczność decyzyjna",
                 "intro": "Warto dodać podrozdział biznesowy odpowiadający na pytanie „po co i dla kogo powstał system”:",
                 "bullets": [
-                    ("Redukcja przeciążenia informacyjnego", "Rynek 24/7 generuje setki bodźców dziennie — dwutorowe raporty Executive Digest (4-punktowa karta z planem działania HITL i warunkiem zmiany decyzji) oraz alerty skracają czas analizy."),
-                    ("Koszty i skalowalność operacyjna", "Porównanie darmowych źródeł i modeli lokalnych (Leksykon/FinBERT) z API LLM (przetwarzanie wsadowe + cache ograniczające koszty zapytań) oraz rola symulatora sprzedaży What-If."),
+                    ("Redukcja przeciążenia informacyjnego", "Rynek 24/7 generuje setki bodźców dziennie — automatyczne raporty Executive Digest o 08:00 (po zamknięciu świecy dobowej UTC i sesji azjatyckiej) oraz 20:00 (w trakcie sesji USA), spersonalizowane 4-punktowe karty z planem działania i alerty znacząco skracają czas analizy."),
+                    ("Koszty i skalowalność operacyjna", "Porównanie darmowych źródeł i lokalnego FinBERTa z API LLM (wspólny cache SQLite, batching i 1× ekstrakcja rynku w Cloud Run Job dla wszystkich subskrybentów) oraz rola symulatora sprzedaży What-If."),
                 ],
             },
         ],
@@ -289,13 +290,13 @@ def get_thesis_guide_content() -> dict[str, list[dict[str, Any]]]:
             {
                 "tag": "BADANIE 1 · BACKTESTING",
                 "accent": "dark",
-                "title": "Porównanie z benchmarkami, badanie ablacyjne i analiza wrażliwości",
-                "intro": "Zbadaj nie tylko sam zwrot, lecz także odporność strategii i wpływ każdego modułu:",
+                "title": "Porównanie z benchmarkami, badanie ablacyjne i analiza wrażliwości profili",
+                "intro": "Zbadaj nie tylko sam zwrot, lecz także odporność strategii i wpływ różnych ustawień Matrycy Decyzyjnej:",
                 "bullets": [
                     ("Benchmarki i badanie ablacyjne", "Zestaw Hybrydowego Agenta AI (Technika + NLP + GPR) z: (1) pasywnym Buy & Hold, (2) samą Analizą Techniczną (izoluje wpływ modułu NLP+GPR), (3) portfelem MPT oraz (4) benchmarkiem tradycyjnym S&P 500."),
                     ("Koszty i miary skorygowane o ryzyko", "Uwzględnij prowizje i poślizg (bps) oraz raportuj łącznie: zwrot całkowity, CAGR, Max Drawdown, Sharpe, Sortino, Calmar, Information Ratio i CAPM (Beta, Treynor, Alfa)."),
                     ("Walidacja OOS, Walk-Forward i Stress-Test", "Sprawdź powtarzalność w oknie Out-of-Sample, w walidacji kroczącej Walk-Forward (różne fazy rynku) oraz szybkość reakcji Blokady Ochronnej w Stress-Teście krachu."),
-                    ("Analiza wrażliwości parametrów", "Sprawdź w module „Reguły decyzji”, jak zmiana wag (Technika / NLP / F&G) lub progów blokady wpływa na Sharpe'a, Max Drawdown i liczbę transakcji — czy przewaga jest stabilna, czy zależy od jednego ustawienia."),
+                    ("Analiza wrażliwości 5 profili Matrycy Decyzyjnej", "W zakładce „Reguły decyzji” kolejno aktywuj i zapisuj 5 profili strategii (Defensywny, Zbalansowany, Techniczny, Kontrariański, Agresywny), a następnie w „Backtest” porównaj ich wyniki w tabeli (zwrot, Max Drawdown, Sharpe, Sortino, liczba transakcji, średni udział Safe Haven) — wykażesz, jak apetyt na ryzyko i wagi Technika/NLP/F&G wpływają na relację zysku do obsunięcia."),
                 ],
             },
             {
@@ -388,9 +389,9 @@ def get_thesis_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "intro": "Warto przygotować krótkie, konkretne odpowiedzi oparte na architekturze naszego systemu:",
                 "bullets": [
                     ("Dlaczego Matryca Decyzyjna zamiast sieci neuronowej typu black-box?", "W finansach kluczowa jest przejrzystość (XAI), odporność na przeuczenie na krótkich szeregach krypto oraz kontrola ryzyka — deterministyczna matryca z testowalnymi progami + Blokada Ochronna pozwala dokładnie wyjaśnić każdą decyzję."),
-                    ("Jak zapobiegano look-ahead bias i błędowi selekcji?", "W backteście decyzja z końca dnia t jest realizowana od dnia t+1 przy realnym dryfie wag, a w Event Study wykluczono endogeniczne zdarzenia cenowe na rzecz egzogenicznego sentymentu NLP (potwierdzone 34 testami automatycznymi)."),
+                    ("Jak zapobiegano look-ahead bias i błędowi selekcji?", "W backteście decyzja z końca dnia t jest realizowana od dnia t+1 przy realnym dryfie wag, a w Event Study wykluczono endogeniczne zdarzenia cenowe na rzecz egzogenicznego sentymentu NLP (potwierdzone 36 testami automatycznymi)."),
                     ("Dlaczego tryb Read-Only i HITL zamiast bota transakcyjnego?", "Eliminuje ryzyko utraty kluczy prywatnych, błędów egzekucji i odpowiedzialności regulacyjnej (AI Act / MiCA) — człowiek zatwierdza każdą rekomendację z pełnym uzasadnieniem i warunkiem zmiany decyzji."),
-                    ("Dlaczego Cloud Run + Cloud Storage zamiast klasycznej bazy Cloud SQL?", "W badaniu pilotażowym i fazie MVP minimalizuje koszty stałe (~1–30 zł/3 mies., a potem ~0–3 zł/mies. zamiast ~50–60 zł/mies. za Cloud SQL) przy pełnej izolacji baz SQLite per profil i atomowych backupach WAL-safe."),
+                    ("Dlaczego Cloud Run + Cloud Run Job + Cloud Storage zamiast Cloud SQL?", "W badaniu pilotażowym i fazie MVP minimalizuje koszty stałe (~1–30 zł/3 mies., a potem ~0–3 zł/mies. zamiast ~50–60 zł/mies. za Cloud SQL) przy pełnej izolacji baz SQLite per profil, atomowych backupach WAL-safe i bezkosztowych raportach 08:00/20:00."),
                 ],
             },
         ],
