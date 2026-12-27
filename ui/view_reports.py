@@ -11,10 +11,11 @@ import pandas as pd
 import streamlit as st
 
 from agents.brain import AnalysisCycleResult
-from config import ALERT_RECIPIENT_EMAIL, IS_CLOUD_RUN, REPORT_TIMES, get_smtp_server_config
+from config import ALERT_RECIPIENT_EMAIL, REPORT_TIMES, get_smtp_server_config
 from database.db_manager import DatabaseManager
 from modules.notifier import EmailSMTPChannel, NotificationManager
 from ui.crypto_icons import get_crypto_icon_data_uri
+from ui.sidebar import open_profile_dialog
 from ui.styles import HITL_LABELS, render_kpi_card, style_signals_dataframe
 from ui.view_opportunities import get_market_opportunities_cached
 
@@ -79,125 +80,164 @@ def render_reports_and_settings_tab(
             saved_schedule = "off"
 
         active_prof = st.session_state.get("active_profile")
-        has_persistent_profile = isinstance(active_prof, dict) and bool(active_prof.get("profile_id"))
-        auto_schedule_allowed = (not IS_CLOUD_RUN) or has_persistent_profile
+        is_logged_in = isinstance(active_prof, dict) and bool(active_prof.get("profile_id"))
 
-        smtp_ch = EmailSMTPChannel.from_db_or_env(db, recipient_override=current_recipient)
+        smtp_ch = EmailSMTPChannel.from_db_or_env(db, recipient_override=current_recipient if is_logged_in else "")
         smtp_transport_ready = bool(smtp_ch.host and smtp_ch.user and smtp_ch.password)
 
-        c1, c2, c3 = st.columns(3, gap="medium")
-        with c1:
-            if auto_schedule_allowed and current_recipient and saved_schedule != "off":
-                sched_val = {"morning": "08:00", "evening": "20:00", "both": "08:00 / 20:00"}[saved_schedule]
-                sched_sub = "Automatyczna wysyłka aktywna (czas polski)"
-                sched_tone = "good"
-            else:
-                sched_val = "Na żądanie"
-                sched_sub = (
-                    "Włącz automatyczną wysyłkę 08:00 / 20:00 poniżej"
-                    if auto_schedule_allowed
-                    else "Zaloguj się w prawym górnym rogu, aby włączyć wysyłkę 08:00 / 20:00"
+        recipient_input = ""
+        gen_send = False
+
+        if not is_logged_in:
+            # Tryb niezalogowany (Gość): brak formularza e-mail i brak możliwości wysyłki SMTP (ochrona przed spamem)
+            g1, g2 = st.columns(2, gap="medium")
+            with g1:
+                render_kpi_card(
+                    "Tryb raportowania",
+                    "Podgląd lokalny",
+                    "Generuj, przeglądaj i pobieraj raporty HTML / TXT poniżej",
+                    tone="neutral",
                 )
-                sched_tone = "neutral"
-            render_kpi_card("Harmonogram raportów", sched_val, sched_sub, tone=sched_tone)
-        with c2:
-            render_kpi_card(
-                "Odbiorca e-mail",
-                current_recipient if current_recipient else "Nie wpisano",
-                "Wpisz swój adres poniżej, aby otrzymać raport",
-                tone="good" if current_recipient else "warn",
-            )
-        with c3:
-            if smtp_ch.server_managed or smtp_transport_ready:
-                smtp_val = "Gotowa"
-                smtp_sub = "Wysyłka e-mail aktywna po stronie serwera"
-                smtp_tone = "good"
-            else:
-                smtp_val = "Archiwum lokalne"
-                smtp_sub = "Podgląd oraz pobieranie HTML i TXT aktywne"
-                smtp_tone = "neutral"
-            render_kpi_card("Wysyłka e-mail", smtp_val, smtp_sub, tone=smtp_tone)
-
-        st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
-
-        # Czysty formularz — adres e-mail odbiorcy + opcjonalny harmonogram cykliczny (08:00 / 20:00)
-        with st.container(border=True):
-            st.markdown("##### Wysyłka raportu Executive Digest na Twój e-mail")
-
-            em_col, sch_col, btn_col = st.columns([2.3, 2.1, 1.2], vertical_alignment="bottom")
-            with em_col:
-                recipient_input = st.text_input(
-                    "Adres e-mail odbiorcy",
-                    value=current_recipient,
-                    placeholder="np. jan.kowalski@gmail.com",
-                ).strip()
-            with sch_col:
-                selected_schedule = st.selectbox(
-                    "Automatyczna wysyłka cykliczna",
-                    options=schedule_options,
-                    index=schedule_options.index(saved_schedule if auto_schedule_allowed else "off"),
-                    format_func=lambda k: schedule_labels[k],
-                    disabled=not auto_schedule_allowed,
-                    help=(
-                        "Raport przelicza Twój portfel, reguły decyzji oraz świeże dane rynkowe "
-                        "(08:00 po zamknięciu świecy dobowej UTC i sesji azjatyckiej; 20:00 w trakcie sesji USA)."
-                    ),
-                )
-            with btn_col:
-                if st.button("Zapisz ustawienia", icon=":material/save:", width="stretch"):
-                    if selected_schedule != "off" and ("@" not in recipient_input or "." not in recipient_input.split("@")[-1]):
-                        st.warning("Aby włączyć automatyczną wysyłkę raportów, wpisz poprawny adres e-mail odbiorcy.")
-                    else:
-                        updated = dict(saved_email_cfg)
-                        updated["recipient"] = recipient_input
-                        updated["auto_report_schedule"] = selected_schedule if auto_schedule_allowed else "off"
-                        db.save_setting("email_config", updated)
-                        if recipient_input and updated["auto_report_schedule"] != "off":
-                            st.success(
-                                f"Zapisano odbiorcę **{recipient_input}** · harmonogram: **{schedule_labels[updated['auto_report_schedule']]}**."
-                            )
-                        elif recipient_input:
-                            st.success(f"Zapisano adres odbiorcy: **{recipient_input}** (wysyłka ręczna na żądanie).")
-                        else:
-                            st.success("Zapisano ustawienia (wyczyszczono adres odbiorcy i wyłączono harmonogram).")
-                        st.rerun()
-
-            if not auto_schedule_allowed:
-                st.caption(
-                    "Automatyczna wysyłka o **08:00 / 20:00** wymaga trwałego profilu — "
-                    "zaloguj się lub utwórz profil w prawym górnym rogu, aby system pamiętał Twój portfel i adres e-mail."
+            with g2:
+                render_kpi_card(
+                    "Wysyłka na e-mail",
+                    "Wymaga profilu",
+                    "Wysyłka ręczna i cykliczna (08:00 / 20:00) po zalogowaniu",
+                    tone="warn",
                 )
 
-        st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+            st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
 
-        b1, b2 = st.columns(2)
-        with b1:
-            gen_local = st.button("Wygeneruj podgląd raportu", icon=":material/mail:", width="stretch", disabled=cycle is None)
-        with b2:
-            gen_send = st.button(
-                f"Wygeneruj i wyślij na {recipient_input or 'wpisany e-mail'}",
-                icon=":material/send:",
+            with st.container(border=True):
+                info_col, login_col = st.columns([3.4, 1.4], vertical_alignment="center")
+                with info_col:
+                    st.markdown(
+                        "**Wysyłka raportów na e-mail wymaga zalogowania.**  \n"
+                        "Zaloguj się lub utwórz własny profil, aby wpisać adres odbiorcy oraz włączyć jednorazową "
+                        "lub automatyczną wysyłkę raportów (08:00 / 20:00)."
+                    )
+                with login_col:
+                    if st.button(
+                        "Zaloguj / Utwórz profil",
+                        icon=":material/login:",
+                        type="primary",
+                        width="stretch",
+                        key="rep_guest_login_btn",
+                    ):
+                        open_profile_dialog(db)
+
+            st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+            gen_local = st.button(
+                "Wygeneruj podgląd raportu",
+                icon=":material/mail:",
                 type="primary",
                 width="stretch",
                 disabled=cycle is None,
             )
+        else:
+            c1, c2, c3 = st.columns(3, gap="medium")
+            with c1:
+                if current_recipient and saved_schedule != "off":
+                    sched_val = {"morning": "08:00", "evening": "20:00", "both": "08:00 / 20:00"}[saved_schedule]
+                    sched_sub = "Automatyczna wysyłka aktywna (czas polski)"
+                    sched_tone = "good"
+                else:
+                    sched_val = "Na żądanie"
+                    sched_sub = "Włącz automatyczną wysyłkę 08:00 / 20:00 poniżej"
+                    sched_tone = "neutral"
+                render_kpi_card("Harmonogram raportów", sched_val, sched_sub, tone=sched_tone)
+            with c2:
+                render_kpi_card(
+                    "Odbiorca e-mail",
+                    current_recipient if current_recipient else "Nie wpisano",
+                    "Wpisz swój adres poniżej, aby otrzymać raport",
+                    tone="good" if current_recipient else "warn",
+                )
+            with c3:
+                if smtp_ch.server_managed or smtp_transport_ready:
+                    smtp_val = "Gotowa"
+                    smtp_sub = "Wysyłka e-mail aktywna po stronie serwera"
+                    smtp_tone = "good"
+                else:
+                    smtp_val = "Archiwum lokalne"
+                    smtp_sub = "Podgląd oraz pobieranie HTML i TXT aktywne"
+                    smtp_tone = "neutral"
+                render_kpi_card("Wysyłka e-mail", smtp_val, smtp_sub, tone=smtp_tone)
 
-        if (gen_local or gen_send) and cycle is not None:
+            st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+
+            # Formularz wyłącznie dla zalogowanych profili — adres e-mail odbiorcy + harmonogram (08:00 / 20:00)
+            with st.container(border=True):
+                st.markdown("##### Wysyłka raportu Executive Digest na Twój e-mail")
+
+                em_col, sch_col, btn_col = st.columns([2.3, 2.1, 1.2], vertical_alignment="bottom")
+                with em_col:
+                    recipient_input = st.text_input(
+                        "Adres e-mail odbiorcy",
+                        value=current_recipient,
+                        placeholder="np. jan.kowalski@gmail.com",
+                    ).strip()
+                with sch_col:
+                    selected_schedule = st.selectbox(
+                        "Automatyczna wysyłka cykliczna",
+                        options=schedule_options,
+                        index=schedule_options.index(saved_schedule),
+                        format_func=lambda k: schedule_labels[k],
+                        help=(
+                            "Raport przelicza Twój portfel, reguły decyzji oraz świeże dane rynkowe "
+                            "(08:00 po zamknięciu świecy dobowej UTC i sesji azjatyckiej; 20:00 w trakcie sesji USA)."
+                        ),
+                    )
+                with btn_col:
+                    if st.button("Zapisz ustawienia", icon=":material/save:", width="stretch"):
+                        if selected_schedule != "off" and ("@" not in recipient_input or "." not in recipient_input.split("@")[-1]):
+                            st.warning("Aby włączyć automatyczną wysyłkę raportów, wpisz poprawny adres e-mail odbiorcy.")
+                        else:
+                            updated = dict(saved_email_cfg)
+                            updated["recipient"] = recipient_input
+                            updated["auto_report_schedule"] = selected_schedule
+                            db.save_setting("email_config", updated)
+                            if recipient_input and updated["auto_report_schedule"] != "off":
+                                st.success(
+                                    f"Zapisano odbiorcę **{recipient_input}** · harmonogram: **{schedule_labels[updated['auto_report_schedule']]}**."
+                                )
+                            elif recipient_input:
+                                st.success(f"Zapisano adres odbiorcy: **{recipient_input}** (wysyłka ręczna na żądanie).")
+                            else:
+                                st.success("Zapisano ustawienia (wyczyszczono adres odbiorcy i wyłączono harmonogram).")
+                            st.rerun()
+
+            st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+
+            b1, b2 = st.columns(2)
+            with b1:
+                gen_local = st.button("Wygeneruj podgląd raportu", icon=":material/mail:", width="stretch", disabled=cycle is None)
+            with b2:
+                gen_send = st.button(
+                    f"Wygeneruj i wyślij na {recipient_input or 'wpisany e-mail'}",
+                    icon=":material/send:",
+                    type="primary",
+                    width="stretch",
+                    disabled=cycle is None,
+                )
+
+        if (gen_local or (gen_send and is_logged_in)) and cycle is not None:
+            effective_send = bool(gen_send and is_logged_in)
             # Prosta ochrona anty-spamowa (20 s przerwy między kolejnymi wysyłkami e-mail w jednej sesji)
             cooldown_sec = 20
             last_sent = float(st.session_state.get("last_email_sent_ts", 0.0) or 0.0)
             elapsed = time.time() - last_sent
-            if gen_send and smtp_transport_ready and last_sent > 0 and elapsed < cooldown_sec:
+            if effective_send and smtp_transport_ready and last_sent > 0 and elapsed < cooldown_sec:
                 wait_left = int(cooldown_sec - elapsed) + 1
                 st.warning(f"Ochrona przed wielokrotnym wysłaniem: odczekaj jeszcze **{wait_left} s** przed wysłaniem kolejnego e-maila.")
-                gen_send = False
+                effective_send = False
             else:
-                if recipient_input and recipient_input != current_recipient:
+                if is_logged_in and recipient_input and recipient_input != current_recipient:
                     updated = dict(saved_email_cfg)
                     updated["recipient"] = recipient_input
                     db.save_setting("email_config", updated)
 
-                notifier = NotificationManager(db=db, recipient_override=recipient_input)
+                notifier = NotificationManager(db=db, recipient_override=recipient_input if is_logged_in else "")
                 with st.spinner("Przygotowywanie raportu (w tym Top 5 okazji rynkowych)..."):
                     try:
                         market_opps, _ = get_market_opportunities_cached(db, cycle, offline_mode=offline_mode)
@@ -209,7 +249,7 @@ def render_reports_and_settings_tab(
                         recommendations=cycle.recommendations,
                         alerts=cycle.new_alerts,
                         report_type="MANUAL",
-                        send_external=gen_send,
+                        send_external=effective_send,
                         ai_summary=getattr(cycle, "portfolio_ai_summary", ""),
                         opportunities=market_opps,
                         holdings=cycle.holdings,
@@ -219,7 +259,7 @@ def render_reports_and_settings_tab(
                 if info["delivery_status"] == "SENT":
                     st.session_state["last_email_sent_ts"] = time.time()
                     st.success(f"Wysłano raport #{info['report_id']} na adres **{recipient_input}**!")
-                elif gen_send:
+                elif effective_send:
                     st.warning(f"Zapisano raport #{info['report_id']} w archiwum. " + " ".join(info["channel_messages"]))
                 else:
                     st.success(f"Zapisano raport #{info['report_id']} w archiwum lokalnym.")

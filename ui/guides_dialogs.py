@@ -163,7 +163,7 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "title": "Dopasuj strategię i włącz automatyczne raporty e-mail (08:00 / 20:00)",
                 "intro": "W zakładce „Reguły decyzji” wybierz jeden z 5 gotowych profili strategii (Defensywny, Zbalansowany, Techniczny, Kontrariański, Agresywny) lub dostrój progi ręcznie, a w zakładce „Raporty” ustaw wysyłkę Executive Digest od „Prywatny Doradca Portfelowy”:",
                 "bullets": [
-                    ("Wysyłka ręczna lub automatyczna (08:00 / 20:00)", "Wpisz swój e-mail, wyślij raport na żądanie albo — po zalogowaniu na własny profil — włącz cykliczną wysyłkę automatyczną rano (08:00), wieczorem (20:00) lub dwa razy dziennie (czas polski). System przeliczy w tle dokładnie Twój portfel i Twoje reguły decyzji."),
+                    ("Wysyłka ręczna lub automatyczna (08:00 / 20:00)", "Po zalogowaniu na własny profil wpisz swój adres e-mail, wysyłaj raporty na żądanie lub włącz cykliczną wysyłkę automatyczną rano (08:00), wieczorem (20:00) albo dwa razy dziennie (czas polski). Bez logowania dostępny jest lokalny podgląd oraz pobieranie plików HTML i TXT."),
                     ("Czat z Agentem AI i Streszczenie AI", "Oba pływające przyciski w prawym dolnym rogu działają w każdej zakładce — jednym kliknięciem streścisz bieżący ekran albo dopytasz Agenta o konkretny wskaźnik, ryzyko lub pozycję."),
                     ("Działanie Systemu i Słownik pojęć", "W zakładce „Działanie Systemu” obejrzysz prosty, animowany schemat współpracy modeli na przykładzie Zgodnego wzrostu i Blokady Ochronnej, a pod znakiem zapytania (?) oraz w „Słowniku” sprawdzisz definicję każdej miary."),
                 ],

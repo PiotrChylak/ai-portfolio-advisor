@@ -121,7 +121,7 @@ flowchart TD
 | `ui/view_paper_trading.py` | **7. Symulator** — wirtualne zakupy z porównaniem prowadzenia pozycji przez AI (z reinwestycją) vs pasywnym trzymaniem. |
 | `ui/view_architecture_flow.py` | **9. Działanie Systemu** — animowany schemat współpracy modeli (Zgodny wzrost vs Blokada Ochronna) oraz podgląd przepływu na żywych danych wybranej kryptowaluty. |
 | `ui/view_decision_rules.py` | **10. Reguły decyzji** — 5 gotowych profili strategii (Defensywny / Zbalansowany / Techniczny / Kontrariański / Agresywny), dynamiczny wskaźnik apetytu na ryzyko `0–100`, proporcje filarów oraz interaktywne strojenie wag Matrycy, progów KUP/SPRZEDAJ, Blokady Ochronnej i alertów VaR/HHI/SL/TP. |
-| `ui/view_reports.py` | **11. Raporty** — konfiguracja adresu odbiorcy oraz opt-in harmonogramu cyklicznej wysyłki (`08:00`, `20:00`, `08:00 i 20:00` czasu polskiego dla trwałych profili), ręczne generowanie/wysyłka raportów Executive Digest oraz tabela audytu decyzji HITL. |
+| `ui/view_reports.py` | **11. Raporty** — dla zalogowanych profili: konfiguracja adresu odbiorcy, wysyłka ręczna oraz opt-in harmonogram cykliczny (`08:00`, `20:00`, `08:00 i 20:00` czasu polskiego); dla niezalogowanych gości: wyłącznie lokalny podgląd/pobieranie HTML i TXT (ochrona limitu SMTP przed nadużyciem) oraz tabela audytu decyzji HITL. |
 
 ---
 
