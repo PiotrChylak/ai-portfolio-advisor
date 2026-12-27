@@ -43,7 +43,7 @@ from core.models import (
     Recommendation,
 )
 from database.db_manager import DatabaseManager
-from modules.opportunity_scanner import MarketOpportunity, scan_market_opportunities
+from modules.opportunity_scanner import MarketOpportunity, get_asset_description, scan_market_opportunities
 from modules.sell_simulator import evaluate_position_sl_tp
 
 
@@ -544,11 +544,14 @@ class NotificationManager:
             for idx, o in enumerate(top_opportunities, start=1):
                 p_txt = f"${o.price_usd:,.2f}" if o.price_usd >= 1 else f"${o.price_usd:,.4f}"
                 reason, note = _summarize_opportunity(o)
+                desc_txt = (o.description or get_asset_description(o.symbol, o.name, o.sector)).strip()
                 lines.append(
-                    f"- #{idx} {o.symbol} ({o.name}) {p_txt} ({o.change_24h_pct:+.1f}% 24h) | "
+                    f"- #{idx} {o.symbol} ({o.name} · {o.sector}) {p_txt} ({o.change_24h_pct:+.1f}% 24h) | "
                     f"{o.verdict} | Wynik: {o.opportunity_score:.0f}/100 | RSI: {o.rsi_14:.1f} | "
                     f"Z-Score: {o.z_score_60:+.2f}σ | NLP: {o.nlp_score:+.2f}"
                 )
+                if desc_txt:
+                    lines.append(f"  O projekcie: {desc_txt}")
                 lines.append(f"  Wyjaśnienie: {reason} {note}")
 
         lines += ["", "6. ŚLEDZONE AKTYWA (TOP 5)"]
@@ -825,6 +828,15 @@ class NotificationManager:
                 nlp_col = _score_color(o.nlp_score)
                 rsi_col = "#075C2E" if o.rsi_14 <= 35 else ("#C41230" if o.rsi_14 >= 72 else "#0A0A0A")
                 reason_txt, note_txt = _summarize_opportunity(o)
+                desc_txt = (o.description or get_asset_description(o.symbol, o.name, o.sector)).strip()
+                desc_row_html = (
+                    f"  <div style='margin-top:6px;font-size:11.5px;line-height:1.45;color:#3F3F46;word-break:break-word;'>"
+                    f"    <strong style='color:#0A0A0A;'>{html_lib.escape(o.name)} ({html_lib.escape(o.sector)}):</strong> "
+                    f"    {html_lib.escape(desc_txt)}"
+                    f"  </div>"
+                    if desc_txt
+                    else ""
+                )
                 third_lbl = "Wolumen" if o.setup_kind == "BREAKOUT" else "Z-Score 60D"
                 third_val = f"{o.vol_ratio_20d:.2f}x" if o.setup_kind == "BREAKOUT" else f"{o.z_score_60:+.2f}σ"
                 third_col = "#075C2E" if (o.setup_kind == "BREAKOUT" and o.vol_ratio_20d >= 1.2) or (o.setup_kind != "BREAKOUT" and o.z_score_60 <= -1.2) else "#0A0A0A"
@@ -862,6 +874,7 @@ class NotificationManager:
                     f"      </td>"
                     f"    </tr>"
                     f"  </table>"
+                    f"  {desc_row_html}"
                     f"  <table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
                     f"  style='width:100%;border-collapse:collapse;margin-top:8px;background:#F8F8F5;border:1px solid #C9C9C2;'>"
                     f"    <tr>"

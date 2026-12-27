@@ -863,7 +863,14 @@ class TestMultiAgentPortfolioSystem(unittest.TestCase):
         self.assertNotIn("#6 DOT", text_body)
         self.assertIn("Dlaczego okazja:", html_body)
         self.assertIn("Separacja od portfela", html_body)
+        self.assertIn("wyroczni", html_body)  # krótki opis projektu LINK
+        self.assertIn("O projekcie:", text_body)
         self.assertNotIn("**", html_body)
+
+        from modules.opportunity_scanner import get_asset_description
+
+        self.assertIn("smart kontraktów", get_asset_description("ETH"))
+        self.assertIn("NieznanyCoin", get_asset_description("XYZ999", "NieznanyCoin", "DeFi"))
 
     def test_finbert_gemini_hybrid_ensemble_and_fallbacks(self) -> None:
         from unittest.mock import MagicMock, patch

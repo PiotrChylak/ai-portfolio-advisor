@@ -14,7 +14,11 @@ import streamlit as st
 
 from agents.brain import AnalysisCycleResult
 from database.db_manager import DatabaseManager
-from modules.opportunity_scanner import MarketOpportunity, scan_market_opportunities
+from modules.opportunity_scanner import (
+    MarketOpportunity,
+    get_asset_description,
+    scan_market_opportunities,
+)
 from ui.ai_summary_box import render_ai_summary_panel
 from ui.crypto_icons import get_crypto_icon_data_uri, render_crypto_icon_img
 from ui.styles import (
@@ -263,7 +267,12 @@ def render_opportunities_tab(
     if search_q:
         filtered = [
             o for o in filtered
-            if search_q in o.symbol.lower() or search_q in o.name.lower() or search_q in o.sector.lower()
+            if (
+                search_q in o.symbol.lower()
+                or search_q in o.name.lower()
+                or search_q in o.sector.lower()
+                or search_q in (o.description or get_asset_description(o.symbol, o.name, o.sector)).lower()
+            )
         ]
 
     if not filtered:
@@ -279,7 +288,7 @@ def render_opportunities_tab(
                 top_l, top_r = st.columns([3.8, 1.3])
                 with top_l:
                     render_html_safe(
-                        f'<div class="crypto-inline-hdr" style="margin-bottom:6px;">'
+                        f'<div class="crypto-inline-hdr" style="margin-bottom:4px;">'
                         f'{render_crypto_icon_img(o.symbol, size=24)}'
                         f'<span style="font-size:1.0rem;font-weight:900;color:var(--sw-ink);">{html.escape(o.symbol)} — {html.escape(o.name)}</span>'
                         f'<span class="news-tag">{html.escape(o.sector)}</span>'
@@ -299,6 +308,15 @@ def render_opportunities_tab(
                             db.register_custom_asset(o.coingecko_id, o.symbol, o.name, activate=True)
                             st.success(f"Dodano **{o.symbol} ({o.name})** do zakładki Śledzone.")
                             st.rerun()
+
+                asset_desc = o.description or get_asset_description(o.symbol, o.name, o.sector)
+                render_html_safe(
+                    f'<div style="margin:2px 0 10px 0;padding:7px 11px;background:var(--sw-surface-alt);'
+                    f'border:1px solid var(--sw-hair);border-radius:9px;font-size:0.83rem;'
+                    f'color:var(--sw-body);line-height:1.46;">'
+                    f'<strong style="color:var(--sw-ink);">Czym jest projekt:</strong> {html.escape(asset_desc)}'
+                    f'</div>'
+                )
 
                 z_tone = "good" if o.z_score_60 <= -1.3 else ("bad" if o.z_score_60 >= 1.5 else "neutral")
                 bb_tone = "good" if o.bb_pct_b <= 0.18 else ("bad" if o.bb_pct_b >= 0.90 else "neutral")
@@ -344,12 +362,14 @@ def render_opportunities_tab(
                 if o.in_portfolio
                 else ("Śledzone" if o.in_watchlist else "Szeroki rynek")
             )
+            desc_short = o.description or get_asset_description(o.symbol, o.name, o.sector)
             tbl_rows.append(
                 {
                     "Ikona": get_crypto_icon_data_uri(o.symbol),
                     "Symbol": o.symbol,
                     "Nazwa": o.name,
                     "Sektor": o.sector,
+                    "O projekcie": desc_short,
                     "Werdykt skanera": o.verdict,
                     "Wynik": o.opportunity_score,
                     "Cena": format_usd(o.price_usd),
@@ -374,6 +394,7 @@ def render_opportunities_tab(
             hide_index=True,
             column_config={
                 "Ikona": st.column_config.ImageColumn("", width="small"),
+                "O projekcie": st.column_config.TextColumn("O projekcie", width="large"),
                 "Wynik": st.column_config.ProgressColumn("Wynik (0–100)", min_value=0, max_value=100, format="%.0f"),
                 "Z-Score": st.column_config.TextColumn("Z-Score", help=get_help_text("z_score")),
                 "BB %B": st.column_config.NumberColumn("BB %B", format="%.2f", help=get_help_text("bollinger_b")),
