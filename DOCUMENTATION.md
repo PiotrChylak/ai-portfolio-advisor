@@ -47,8 +47,9 @@ flowchart TD
 |---|---|
 | `app.py` | Punkt wejścia Streamlit: inicjalizacja aktywnej bazy (`get_active_session_db_path()`), obsługa pływającego paska Liquid Glass (11 modułów), górny pasek statusów z klikalnym przyciskiem **Zaloguj / Utwórz profil** (lub `@login`) w prawym górnym rogu (przy ukrytym pasku deweloperskim Streamlit `Deploy`), pływające przyciski **Streszczenie AI** i **Zapytaj Agenta AI**, automatyczne przewijanie na górę przy zmianie widoku (`_scroll_page_to_top`). |
 | `config.py` | Centralna konfiguracja: priorytet sekretów (`os.getenv` / Secret Manager → `.env` z `override=False` → `st.secrets`), budżety FinOps Gemini (`GEMINI_DAILY_REQUEST_LIMIT=180`, `GEMINI_RPM_LIMIT=10`, TTL cache), limit SMTP (`SMTP_DAILY_LIMIT=40`), detekcja chmury (`IS_CLOUD_RUN`), ścieżki baz sesji i profili (`get_active_session_db_path()`), katalog aktywów `ASSET_METADATA`, źródła RSS/RPC. |
-| `worker.py` | Opcjonalny daemon 24/7 (CLI `--once`, `--report`, `--daemon`) do cyklicznego odświeżania rynku, generowania raportów harmonogramowych (08:00 / 20:00) i alertów w tle poza przeglądarką. |
-| `Dockerfile` | Obraz produkcyjny `python:3.12-slim` (~1,1–1,25 GB) bez roota (`appuser`): instaluje lekkiego `torch` CPU-only (~200 MB bez sterowników CUDA) + `requirements-cloud.txt`, zaszywa zoptymalizowane wagi `ProsusAI/finbert` (`safetensors`) w `/app/models/finbert`, ustawia domyślny `NLP_PROVIDER=finbert_gemini` oraz dynamiczny `${PORT:-8080}`. |
+| `worker.py` | Opcjonalny lokalny daemon 24/7 (CLI `--once`, `--report`, `--daemon`) do cyklicznego odświeżania rynku, generowania raportów harmonogramowych (08:00 / 20:00) i alertów w tle poza przeglądarką. |
+| `cloud_report_job.py` | Zadanie wsadowe pod **Google Cloud Run Job** (wyzwalane przez **Cloud Scheduler** o `08:00` i `20:00` `Europe/Warsaw`). Filtruje profile z włączonym harmonogramem (0 wywołań API, jeśli brak subskrybentów), wykonuje **jedną wspólną ekstrakcję** rynku/newsów/Okazji, a następnie przelicza indywidualnie `BrainAgent` na portfelu i regułach każdego subskrybenta, wysyła e-mail SMTP, chroni przed duplikatami (idempotentność 4 h) i synchronizuje bazę z powrotem do Cloud Storage. |
+| `Dockerfile` | Obraz produkcyjny `python:3.12-slim` (~1,1–1,25 GB) bez roota (`appuser`): instaluje `tzdata` (strefa `Europe/Warsaw`), lekkiego `torch` CPU-only (~200 MB bez sterowników CUDA) + `requirements-cloud.txt`, zaszywa zoptymalizowane wagi `ProsusAI/finbert` (`safetensors`) w `/app/models/finbert`, ustawia domyślny `NLP_PROVIDER=finbert_gemini` oraz dynamiczny `${PORT:-8080}`. Ten sam obraz zasila zarówno usługę webową Cloud Run, jak i zadanie wsadowe `cloud_report_job.py`. |
 | `requirements-cloud.txt` | Zależności pod Cloud Run (`2 GiB RAM / 2 vCPU`): `google-cloud-storage`, `transformers`, `safetensors` (lekki `torch` CPU-only instalowany z `download.pytorch.org/whl/cpu` w `Dockerfile`). |
 | `requirements.txt` | Pełny zestaw lokalny (w tym `torch`, `transformers`, `schedule` dla lokalnych badań z `ProsusAI/finbert` i workera). |
 | `.streamlit/config.toml` | Konfiguracja UI Streamlit: jasna paleta Swiss Soft, `[browser] gatherUsageStats = false` oraz `[client] toolbarMode = "minimal"` ukrywający deweloperski pasek `Deploy` na produkcji. |
@@ -79,7 +80,7 @@ flowchart TD
 | Plik | Rola |
 |---|---|
 | `agents/scraper.py` | **Agent 1 (Akwizycji):** `BinanceOHLCProvider` (domyślnie globalny mirror `https://data-api.binance.vision` z fallbackiem na `api.binance.com` — odporność na HTTP 451 w chmurze), `CoinGeckoMarketProvider`, `FearGreedProvider` (sortowany chronologicznie rosnąco, aby `rows[-1]` był zawsze dzisiejszym odczytem), `GeopoliticalRiskProvider` (automatyczne pobieranie oficjalnego `.xls` Caldary & Iacoviello co 6 h z buforowaniem w `/tmp` na Cloud Run, limitem 15 MB i bez niebezpiecznego uploadu plików od użytkowników), `RSSNewsProvider`, `BlueskySocialProvider`, `MastodonSocialProvider`, `RedditSocialProvider` (OAuth2), `XSocialProvider` (API v2). |
-| `agents/brain.py` | **Agent 2 (Orkiestrator):** `BrainAgent.run_full_cycle()` (opakowany w `with self.db.batch_sync():`) koordynuje Tor A (portfel użytkownika: wycena, VaR/CVaR, HHI, korelacje, CAPM, reguły SL/TP, efekt dyspozycji) oraz Tor B (aktywa śledzone i bezpieczne przystanie PAXG/USDT), wywołuje analizę NLP+GPR, Matrycę Decyzyjną, wsadowy generator uzasadnień Gemini oraz alerty. |
+| `agents/brain.py` | **Agent 2 (Orkiestrator):** `BrainAgent.run_full_cycle()` (opakowany w `with self.db.batch_sync():`, z opcjonalnym `prefetched_extraction` dla współdzielonego odczytu rynku w Cloud Run Job) koordynuje Tor A (portfel użytkownika: wycena, VaR/CVaR, HHI, korelacje, CAPM, reguły SL/TP, efekt dyspozycji) oraz Tor B (aktywa śledzone i bezpieczne przystanie PAXG/USDT), wywołuje analizę NLP+GPR, Matrycę Decyzyjną, spersonalizowany generator uzasadnień (udział %, kwoty USD transz/redukcji, płynność, poziomy SMA20/50, profil strategii) oraz alerty. |
 
 ### `modules/` — Silniki obliczeniowe, NLP, decyzyjne i raportowe
 | Plik | Rola |
@@ -119,8 +120,8 @@ flowchart TD
 | `ui/view_backtesting.py` | **6. Backtest** — symulacje pojedynczych aktywów, całego portfela (z S&P 500 i Walk-Forward) oraz benchmark modeli NLP. |
 | `ui/view_paper_trading.py` | **7. Symulator** — wirtualne zakupy z porównaniem prowadzenia pozycji przez AI (z reinwestycją) vs pasywnym trzymaniem. |
 | `ui/view_architecture_flow.py` | **9. Działanie Systemu** — animowany schemat współpracy modeli (Zgodny wzrost vs Blokada Ochronna) oraz podgląd przepływu na żywych danych wybranej kryptowaluty. |
-| `ui/view_decision_rules.py` | **10. Reguły decyzji** — interaktywne strojenie wag Matrycy, progów KUP/SPRZEDAJ, Blokady Ochronnej i progów alertów VaR/HHI/SL/TP. |
-| `ui/view_reports.py` | **11. Raporty** — generowanie, podgląd i wysyłka raportów Executive Digest na podany e-mail oraz tabela audytu decyzji HITL. |
+| `ui/view_decision_rules.py` | **10. Reguły decyzji** — 5 gotowych profili strategii (Defensywny / Zbalansowany / Techniczny / Kontrariański / Agresywny), dynamiczny wskaźnik apetytu na ryzyko `0–100`, proporcje filarów oraz interaktywne strojenie wag Matrycy, progów KUP/SPRZEDAJ, Blokady Ochronnej i alertów VaR/HHI/SL/TP. |
+| `ui/view_reports.py` | **11. Raporty** — konfiguracja adresu odbiorcy oraz opt-in harmonogramu cyklicznej wysyłki (`08:00`, `20:00`, `08:00 i 20:00` czasu polskiego dla trwałych profili), ręczne generowanie/wysyłka raportów Executive Digest oraz tabela audytu decyzji HITL. |
 
 ---
 
@@ -165,9 +166,9 @@ flowchart TD
 # 2. Weryfikacja kompilacji wszystkich modułów Python
 .\Agent\.venv\Scripts\python.exe -m compileall -q .\Agent
 
-# 3. Pełny zestaw testów jednostkowych i regresyjnych (34 testy)
+# 3. Pełny zestaw testów jednostkowych i regresyjnych (36 testów)
 .\Agent\.venv\Scripts\python.exe -m unittest discover -s .\Agent\tests -t .\Agent -p "test_*.py" -v
 ```
 
 ### Zakres pokrycia testami (`tests/test_system.py`)
-Testy automatyczne weryfikują m.in.: deterministyczne obliczenia wskaźników OHLC i VaR/CVaR/CAPM, monotoniczną Blokadę Ochronną i sanityzację `NaN`/`Inf`, brak *look-ahead bias* i uczciwy dryf wag w backtesterze (w tym jednoczesne wyjście i reinwestycję), derywację adresów Bitcoin HD (`xpub/ypub/zpub`) i czysto pythonowy `RIPEMD-160`, poprawność sortowania `FearGreedProvider`, testy ekonometryczne Event Study (OLS, 5 założeń, t-Student/BMP/Wilcoxon), walidację i budżety FinOps Gemini/SMTP oraz pełny cykl życia trwałych profili użytkowników (PBKDF2, WAL-safe snapshot, migracja Gościa, symulacja restartu kontenera i izolacja profili).
+Testy automatyczne weryfikują m.in.: deterministyczne obliczenia wskaźników OHLC i VaR/CVaR/CAPM, monotoniczną Blokadę Ochronną i sanityzację `NaN`/`Inf`, spersonalizowane uzasadnienia rekomendacji (kwoty USD transz/redukcji, wagi portfelowe, poziomy SMA20/SMA50, progi SL/TP), brak *look-ahead bias* i uczciwy dryf wag w backtesterze (w tym jednoczesne wyjście i reinwestycję), derywację adresów Bitcoin HD (`xpub/ypub/zpub`) i czysto pythonowy `RIPEMD-160`, poprawność sortowania `FearGreedProvider`, testy ekonometryczne Event Study (OLS, 5 założeń, t-Student/BMP/Wilcoxon), walidację i budżety FinOps Gemini/SMTP, pełny cykl życia trwałych profili użytkowników (PBKDF2, WAL-safe snapshot, migracja Gościa, symulacja restartu kontenera i izolacja profili) oraz działanie zadania wsadowego `cloud_report_job.py` (filtrowanie harmonogramu, 1× współdzielona ekstrakcja, idempotentność 4 h i zapis do magazynu profili).

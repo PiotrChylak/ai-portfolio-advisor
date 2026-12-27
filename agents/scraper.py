@@ -1428,6 +1428,8 @@ class ScraperAgent:
             "histories_updated": histories_updated,
             "raw_news": raw_news,
             "macro_snapshot": macro_snapshot,
+            "fg_rows": fg_rows,
+            "gpr_rows": gpr_rows,
             "market_source": getattr(self.market_provider, "last_source", "unknown"),
             "live_social_count": live_social_count,
         }

@@ -16,8 +16,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Minimalne zależności systemowe (certyfikaty TLS)
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+# Minimalne zależności systemowe (certyfikaty TLS + strefy czasowe Europe/Warsaw dla harmonogramu raportów)
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 # 1. Lekki PyTorch CPU-only (~200 MB zamiast ~2.2 GB z CUDA) + zależności aplikacji

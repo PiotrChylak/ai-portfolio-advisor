@@ -67,23 +67,39 @@ def render_reports_and_settings_tab(
             or ALERT_RECIPIENT_EMAIL
             or ""
         )
+        schedule_options = ["off", "morning", "evening", "both"]
+        schedule_labels = {
+            "off": "Wyłączone (tylko wysyłka ręczna)",
+            "morning": "Rano · 08:00 (czas polski)",
+            "evening": "Wieczorem · 20:00 (czas polski)",
+            "both": "Rano i wieczorem · 08:00 i 20:00",
+        }
+        saved_schedule = str(saved_email_cfg.get("auto_report_schedule") or "off").strip().lower()
+        if saved_schedule not in schedule_options:
+            saved_schedule = "off"
+
+        active_prof = st.session_state.get("active_profile")
+        has_persistent_profile = isinstance(active_prof, dict) and bool(active_prof.get("profile_id"))
+        auto_schedule_allowed = (not IS_CLOUD_RUN) or has_persistent_profile
+
         smtp_ch = EmailSMTPChannel.from_db_or_env(db, recipient_override=current_recipient)
         smtp_transport_ready = bool(smtp_ch.host and smtp_ch.user and smtp_ch.password)
 
         c1, c2, c3 = st.columns(3, gap="medium")
         with c1:
-            if IS_CLOUD_RUN:
-                render_kpi_card(
-                    "Tryb raportowania",
-                    "Na żądanie",
-                    "Generuj i wysyłaj raport w dowolnym momencie poniżej",
-                )
+            if auto_schedule_allowed and current_recipient and saved_schedule != "off":
+                sched_val = {"morning": "08:00", "evening": "20:00", "both": "08:00 / 20:00"}[saved_schedule]
+                sched_sub = "Automatyczna wysyłka aktywna (czas polski)"
+                sched_tone = "good"
             else:
-                render_kpi_card(
-                    "Harmonogram raportów",
-                    " / ".join(REPORT_TIMES),
-                    "Automatycznie przez worker.py lub na żądanie poniżej",
+                sched_val = "Na żądanie"
+                sched_sub = (
+                    "Włącz automatyczną wysyłkę 08:00 / 20:00 poniżej"
+                    if auto_schedule_allowed
+                    else "Zaloguj się w prawym górnym rogu, aby włączyć wysyłkę 08:00 / 20:00"
                 )
+                sched_tone = "neutral"
+            render_kpi_card("Harmonogram raportów", sched_val, sched_sub, tone=sched_tone)
         with c2:
             render_kpi_card(
                 "Odbiorca e-mail",
@@ -104,25 +120,53 @@ def render_reports_and_settings_tab(
 
         st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
 
-        # Czysty formularz — użytkownik wpisuje WYŁĄCZNIE swój adres e-mail odbiorcy
+        # Czysty formularz — adres e-mail odbiorcy + opcjonalny harmonogram cykliczny (08:00 / 20:00)
         with st.container(border=True):
             st.markdown("##### Wysyłka raportu Executive Digest na Twój e-mail")
 
-            em_col, btn_col = st.columns([3.2, 1.2])
+            em_col, sch_col, btn_col = st.columns([2.3, 2.1, 1.2], vertical_alignment="bottom")
             with em_col:
                 recipient_input = st.text_input(
                     "Adres e-mail odbiorcy",
                     value=current_recipient,
-                    placeholder="Wpisz swój e-mail, np. jan.kowalski@gmail.com",
-                    label_visibility="collapsed",
+                    placeholder="np. jan.kowalski@gmail.com",
                 ).strip()
+            with sch_col:
+                selected_schedule = st.selectbox(
+                    "Automatyczna wysyłka cykliczna",
+                    options=schedule_options,
+                    index=schedule_options.index(saved_schedule if auto_schedule_allowed else "off"),
+                    format_func=lambda k: schedule_labels[k],
+                    disabled=not auto_schedule_allowed,
+                    help=(
+                        "Raport przelicza Twój portfel, reguły decyzji oraz świeże dane rynkowe "
+                        "(08:00 po zamknięciu świecy dobowej UTC i sesji azjatyckiej; 20:00 w trakcie sesji USA)."
+                    ),
+                )
             with btn_col:
-                if st.button("Zapisz e-mail", icon=":material/save:", width="stretch"):
-                    updated = dict(saved_email_cfg)
-                    updated["recipient"] = recipient_input
-                    db.save_setting("email_config", updated)
-                    st.success(f"Zapisano adres odbiorcy: {recipient_input}" if recipient_input else "Wyczyszczono adres odbiorcy.")
-                    st.rerun()
+                if st.button("Zapisz ustawienia", icon=":material/save:", width="stretch"):
+                    if selected_schedule != "off" and ("@" not in recipient_input or "." not in recipient_input.split("@")[-1]):
+                        st.warning("Aby włączyć automatyczną wysyłkę raportów, wpisz poprawny adres e-mail odbiorcy.")
+                    else:
+                        updated = dict(saved_email_cfg)
+                        updated["recipient"] = recipient_input
+                        updated["auto_report_schedule"] = selected_schedule if auto_schedule_allowed else "off"
+                        db.save_setting("email_config", updated)
+                        if recipient_input and updated["auto_report_schedule"] != "off":
+                            st.success(
+                                f"Zapisano odbiorcę **{recipient_input}** · harmonogram: **{schedule_labels[updated['auto_report_schedule']]}**."
+                            )
+                        elif recipient_input:
+                            st.success(f"Zapisano adres odbiorcy: **{recipient_input}** (wysyłka ręczna na żądanie).")
+                        else:
+                            st.success("Zapisano ustawienia (wyczyszczono adres odbiorcy i wyłączono harmonogram).")
+                        st.rerun()
+
+            if not auto_schedule_allowed:
+                st.caption(
+                    "Automatyczna wysyłka o **08:00 / 20:00** wymaga trwałego profilu — "
+                    "zaloguj się lub utwórz profil w prawym górnym rogu, aby system pamiętał Twój portfel i adres e-mail."
+                )
 
         st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
 

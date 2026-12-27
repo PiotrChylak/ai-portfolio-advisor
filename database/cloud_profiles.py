@@ -445,6 +445,35 @@ class CloudProfileManager:
         with self._lock:
             return dict(self._sync_status.get(profile_id, {}))
 
+    def list_registered_profiles(self) -> list[dict[str, Any]]:
+        """Zwraca listę metadanych wszystkich zarejestrowanych profili (bez skrótów haseł)."""
+        reg, _ = self._load_registry()
+        profiles = reg.get("profiles") or {}
+        out: list[dict[str, Any]] = []
+        if not isinstance(profiles, dict):
+            return out
+        for u_norm, entry in profiles.items():
+            if not isinstance(entry, dict) or not entry.get("profile_id"):
+                continue
+            out.append(
+                {
+                    "username": str(u_norm),
+                    "profile_id": str(entry["profile_id"]),
+                    "display_name": str(entry.get("display_name") or u_norm),
+                    "created_at": str(entry.get("created_at") or ""),
+                    "last_login_at": str(entry.get("last_login_at") or ""),
+                }
+            )
+        out.sort(key=lambda item: item["username"])
+        return out
+
+    def download_profile_to_path(self, profile_id: str, dst_path: str) -> bool:
+        """Pobiera bazę SQLite profilu do wskazanej ścieżki i wiąże ją do synchronizacji zwrotnej."""
+        downloaded = self.store.download_file(self._profile_blob_key(profile_id), dst_path)
+        if downloaded:
+            self.bind_db_path(dst_path, profile_id)
+        return downloaded
+
     def register_profile(
         self,
         username: str,
@@ -742,6 +771,31 @@ class CloudProfileManager:
                     self._shared_sync_inflight = False
 
         threading.Thread(target=_worker, daemon=True, name="gcs-shared-cache-sync").start()
+
+    def flush_shared_cache_sync(self, local_cache_path: str) -> bool:
+        """Synchronicznie zapisuje współdzielony cache AI/SMTP do GCS (dla Cloud Run Job przed wyjściem)."""
+        if not self.is_gcs or not local_cache_path or not os.path.exists(local_cache_path):
+            return False
+        snap_path = f"{local_cache_path}.{uuid.uuid4().hex[:6]}.syncsnap.db"
+        try:
+            if not create_consistent_sqlite_snapshot(local_cache_path, snap_path):
+                return False
+            self.store.upload_file(
+                self.SHARED_CACHE_KEY,
+                snap_path,
+                content_type="application/x-sqlite3",
+            )
+            with self._lock:
+                self._last_shared_cache_sync = time.time()
+            return True
+        except Exception:
+            return False
+        finally:
+            if os.path.exists(snap_path):
+                try:
+                    os.remove(snap_path)
+                except OSError:
+                    pass
 
 
 # ==========================================

@@ -1947,6 +1947,204 @@ class TestMultiAgentPortfolioSystem(unittest.TestCase):
         finally:
             reset_profile_manager_for_tests(None)
 
+    def test_personalized_recommendations_sizing_levels_and_pnl_context(self) -> None:
+        from core.models import Recommendation
+        from modules.cognitive import TemplateRationaleProvider
+
+        provider = TemplateRationaleProvider()
+        macro = BehavioralMacroSnapshot(
+            fear_greed_value=26.0,
+            fear_greed_label="Fear",
+            gpr_value=118.0,
+            gpr_ma_30=105.0,
+            gpr_spike_ratio=1.12,
+            gpr_is_elevated=False,
+        )
+
+        # 1. SPRZEDAJ z konkretnym udziałem, zakresem redukcji USD, Stop-Loss i poziomem SMA20
+        rec_sell = Recommendation(
+            coingecko_id="ethereum",
+            symbol="ETH",
+            scope="PORTFOLIO",
+            action="SPRZEDAJ",
+            confidence=0.78,
+            combined_score=-0.36,
+            technical_score=-0.42,
+            sentiment_score=-0.28,
+            fear_greed_value=26.0,
+            gpr_value=118.0,
+            gpr_spike_ratio=1.12,
+            rule_triggered="BEARISH_CONSENSUS",
+            current_price=2450.0,
+        )
+        rat_sell = provider.generate_rationale(
+            recommendation=rec_sell,
+            technical_details={
+                "rsi": 34.2,
+                "trend_direction": "DOWNTREND",
+                "macd_signal": "BELOW_ZERO",
+                "var_95_daily_pct": 4.1,
+                "sma_short": 2610.0,
+                "sma_long": 2790.0,
+                "personal_context": {
+                    "weight_pct": 32.0,
+                    "value_usd": 4000.0,
+                    "liquid_capital_usd": 1200.0,
+                    "liquid_share_pct": 12.0,
+                    "avg_buy_price": 3000.0,
+                    "unrealized_pnl_pct": -18.3,
+                    "sl_tp_trigger": "STOP_LOSS",
+                    "sl_tp_threshold_pct": -15.0,
+                },
+            },
+            cognitive_details={"top_headlines": []},
+            macro_snapshot=macro,
+        )
+        self.assertIn("32% portfela", rat_sell)
+        self.assertIn("$800–$1,400", rat_sell)
+        self.assertIn("Stop-Loss (-18.3%", rat_sell)
+        self.assertIn("SMA20 ($2,610)", rat_sell)
+
+        # 2. KUP przy nadważeniu >=35% portfela zwraca uwagę na koncentrację HHI
+        rec_buy = Recommendation(
+            coingecko_id="bitcoin",
+            symbol="BTC",
+            scope="PORTFOLIO",
+            action="KUP",
+            confidence=0.72,
+            combined_score=0.31,
+            technical_score=0.38,
+            sentiment_score=0.22,
+            fear_greed_value=26.0,
+            gpr_value=118.0,
+            gpr_spike_ratio=1.12,
+            rule_triggered="BULLISH_SIGNAL",
+            current_price=88500.0,
+        )
+        rat_buy = provider.generate_rationale(
+            recommendation=rec_buy,
+            technical_details={
+                "rsi": 57.5,
+                "trend_direction": "UPTREND",
+                "macd_signal": "ABOVE_ZERO",
+                "var_95_daily_pct": 3.2,
+                "sma_short": 86200.0,
+                "sma_long": 83100.0,
+                "personal_context": {
+                    "weight_pct": 46.0,
+                    "value_usd": 9200.0,
+                    "liquid_capital_usd": 2000.0,
+                    "liquid_share_pct": 10.0,
+                },
+            },
+            cognitive_details={"top_headlines": []},
+            macro_snapshot=macro,
+        )
+        self.assertIn("46% portfela", rat_buy)
+        self.assertIn("HHI", rat_buy)
+        self.assertIn("SMA20 ($86,200)", rat_buy)
+
+    def test_cloud_report_job_scheduling_shared_extraction_and_idempotency(self) -> None:
+        from datetime import datetime, timezone as dt_tz
+        from cloud_report_job import resolve_report_slot, run_scheduled_reports_job
+        from database.cloud_profiles import (
+            CloudProfileManager,
+            _LocalDirObjectStore,
+            reset_profile_manager_for_tests,
+        )
+
+        # 1. Wyznaczanie slotu wg czasu polskiego
+        self.assertEqual(resolve_report_slot("auto", datetime(2026, 1, 15, 7, 0, tzinfo=dt_tz.utc)), "morning")
+        self.assertEqual(resolve_report_slot("auto", datetime(2026, 1, 15, 19, 0, tzinfo=dt_tz.utc)), "evening")
+
+        store_dir = os.path.join(self.tmpdir.name, "job_store")
+        work_dir = os.path.join(self.tmpdir.name, "job_work")
+        store = _LocalDirObjectStore(root_dir=store_dir)
+        mgr = CloudProfileManager(store=store, work_dir=work_dir, max_profiles=10)
+        reset_profile_manager_for_tests(mgr)
+
+        try:
+            # 2. Pusty magazyn -> 0 wywołań ekstrakcji (bezkosztowe wyjście)
+            empty_res = run_scheduled_reports_job(
+                slot="morning", dry_run=True, offline_mode=True, historical_days=60, profile_manager=mgr
+            )
+            self.assertEqual(empty_res["eligible"], 0)
+            self.assertEqual(empty_res["extraction_calls"], 0)
+
+            # 3. Utworzenie 3 profili o różnych harmonogramach
+            _, _, p_morn = mgr.register_profile("jan.rano", "HasloRano1!")
+            _, _, p_both = mgr.register_profile("anna.oba", "HasloOba2!")
+            _, _, p_off = mgr.register_profile("marek.off", "HasloOff3!")
+            assert p_morn and p_both and p_off
+
+            db_m = DatabaseManager(db_path=p_morn.local_db_path)
+            db_m.save_setting("email_config", {"recipient": "jan@example.com", "auto_report_schedule": "morning"})
+            db_m.save_setting("nlp_mode", "lexicon")
+            db_m.save_setting("use_llm_rationale", False)
+
+            db_b = DatabaseManager(db_path=p_both.local_db_path)
+            db_b.save_setting("email_config", {"recipient": "anna@example.com", "auto_report_schedule": "both"})
+            db_b.save_setting("nlp_mode", "lexicon")
+            db_b.save_setting("use_llm_rationale", False)
+            db_b.save_setting(
+                "custom_demo_holdings",
+                [
+                    {"coingecko_id": "bitcoin", "symbol": "BTC", "balance": 0.2, "avg_buy_price": 65000.0, "is_stablecoin": False},
+                    {"coingecko_id": "tether", "symbol": "USDT", "balance": 3000.0, "avg_buy_price": 1.0, "is_stablecoin": True},
+                ],
+            )
+
+            db_o = DatabaseManager(db_path=p_off.local_db_path)
+            db_o.save_setting("email_config", {"recipient": "marek@example.com", "auto_report_schedule": "off"})
+
+            # 4. Okno wieczorne: kwalifikuje się tylko anna.oba (1 ekstrakcja, 1 raport)
+            eve_res = run_scheduled_reports_job(
+                slot="evening", dry_run=True, offline_mode=True, historical_days=60, profile_manager=mgr
+            )
+            self.assertEqual(eve_res["slot"], "evening")
+            self.assertEqual(eve_res["eligible"], 1)
+            self.assertEqual(eve_res["extraction_calls"], 1)
+            self.assertEqual(eve_res["archived_only"], 1)
+            self.assertEqual(eve_res["details"][0]["username"], "anna.oba")
+            self.assertTrue(eve_res["details"][0]["synced"])
+
+            # 5. Okno poranne: kwalifikują się jan.rano + anna.oba przy JEDNEJ wspólnej ekstrakcji!
+            morn_res = run_scheduled_reports_job(
+                slot="morning", dry_run=True, offline_mode=True, historical_days=60, profile_manager=mgr
+            )
+            self.assertEqual(morn_res["eligible"], 2)
+            self.assertEqual(morn_res["extraction_calls"], 1)
+            self.assertEqual({d["username"] for d in morn_res["details"]}, {"jan.rano", "anna.oba"})
+
+            # Sprawdź, czy raporty zostały utrwalone w magazynie profilu (po świeżym pobraniu)
+            verify_path = os.path.join(self.tmpdir.name, "verify_jan.db")
+            self.assertTrue(mgr.download_profile_to_path(p_morn.profile_id, verify_path))
+            v_db = DatabaseManager(db_path=verify_path)
+            v_reps = v_db.get_reports(limit=5)
+            self.assertGreaterEqual(len(v_reps), 1)
+            self.assertEqual(v_reps[0]["report_type"], "SCHEDULED")
+            self.assertIn("SMA20", v_reps[0]["text_body"])
+
+            # 6. Ochrona idempotentności: po oznaczeniu raportu jako SENT ponowny przebieg w ciągu 4h pomija profil
+            v_db.save_report(
+                report_type="SCHEDULED",
+                subject="Test sent",
+                html_body="<p>ok</p>",
+                text_body="ok",
+                delivery_status="SENT | EmailSMTP: wysłano",
+            )
+            mgr.sync_db_path(verify_path)
+            idem_res = run_scheduled_reports_job(
+                slot="morning", dry_run=True, offline_mode=True, historical_days=60, profile_manager=mgr
+            )
+            self.assertEqual(idem_res["eligible"], 1)
+            self.assertEqual(idem_res["details"][0]["username"], "anna.oba")
+            skipped_reasons = {s["username"]: s["reason"] for s in idem_res["skipped"]}
+            self.assertEqual(skipped_reasons.get("jan.rano"), "already_sent_recently")
+            self.assertEqual(skipped_reasons.get("marek.off"), "schedule_off")
+        finally:
+            reset_profile_manager_for_tests(None)
+
 
 if __name__ == "__main__":
     unittest.main()

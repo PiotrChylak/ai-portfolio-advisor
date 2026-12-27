@@ -1398,50 +1398,109 @@ def _var_risk_label_pl(var95: float) -> str:
     return "stabilny kurs"
 
 
-def _action_plan_pl(rec: Recommendation, var95: float) -> str:
-    """Konkretna, zwięzła (1 zdanie) wskazówka działania w paradygmacie Human-in-the-Loop."""
+def _fmt_price_compact(val: float | None) -> str:
+    if val is None or val <= 0:
+        return ""
+    if val >= 1000:
+        return f"${val:,.0f}"
+    if val >= 1:
+        return f"${val:,.2f}"
+    return f"${val:.4f}"
+
+
+def _action_plan_pl(
+    rec: Recommendation,
+    var95: float,
+    personal: dict[str, Any] | None = None,
+) -> str:
+    """Konkretna, spersonalizowana wskazówka działania w paradygmacie Human-in-the-Loop."""
+    p = personal or {}
+    val_usd = float(p.get("value_usd") or 0.0)
+    w_pct = float(p.get("weight_pct") or 0.0)
+    liq_usd = float(p.get("liquid_capital_usd") or 0.0)
+    liq_pct = float(p.get("liquid_share_pct") or 0.0)
+    pnl_pct = p.get("unrealized_pnl_pct")
+    avg_buy = p.get("avg_buy_price")
+    sl_tp_trig = str(p.get("sl_tp_trigger") or "")
+    sl_tp_th = p.get("sl_tp_threshold_pct")
+
+    def _usd_range(lo_frac: float, hi_frac: float, base: float) -> str:
+        if base < 50:
+            return ""
+        return f" (ok. ${base * lo_frac:,.0f}–${base * hi_frac:,.0f})"
+
+    # Kontekst psychologiczny / SL-TP (bez zmieniania obiektywnego sygnału rynkowego)
+    pnl_note = ""
+    if sl_tp_trig == "STOP_LOSS" and pnl_pct is not None and sl_tp_th is not None:
+        pnl_note = f" Uwaga: osiągnięto Twój próg Stop-Loss ({float(pnl_pct):+.1f}% ≤ {float(sl_tp_th):+.0f}%) — chroń kapitał przed efektem kosztu utopionego."
+    elif sl_tp_trig == "TAKE_PROFIT" and pnl_pct is not None and sl_tp_th is not None:
+        pnl_note = f" Uwaga: przekroczono Twój próg Take-Profit ({float(pnl_pct):+.1f}% ≥ {float(sl_tp_th):+.0f}%) — warto zabezpieczyć część zysku."
+    elif avg_buy and pnl_pct is not None and rec.scope == "PORTFOLIO":
+        if float(pnl_pct) <= -15.0:
+            pnl_note = f" Twoja pozycja jest na {float(pnl_pct):+.1f}% (śr. zakup {_fmt_price_compact(float(avg_buy))}) — unikaj emocjonalnego uśredniania w spadku."
+        elif float(pnl_pct) >= 25.0:
+            pnl_note = f" Pozycja daje już {float(pnl_pct):+.1f}% zysku (śr. zakup {_fmt_price_compact(float(avg_buy))}) — możesz rozważyć częściową realizację lub kroczący Stop-Loss."
+
     if rec.protective_override:
         if rec.action == "SPRZEDAJ":
-            return "Plan HITL: rozważ redukcję 25–50% pozycji do bufora USDT/PAXG i wstrzymaj zakupy do wygaśnięcia szoku."
-        return "Plan HITL: wstrzymaj nowe wejścia i chroń wolny kapitał do czasu uspokojenia wiadomości i indeksu GPR."
+            amt = _usd_range(0.25, 0.45, val_usd)
+            wt_txt = f" ({w_pct:.0f}% portfela)" if w_pct >= 1 else ""
+            return f"Plan HITL: rozważ redukcję 25–45% pozycji{wt_txt}{amt} do bufora USDT/PAXG i wstrzymaj zakupy do wygaśnięcia szoku.{pnl_note}"
+        return f"Plan HITL: wstrzymaj nowe wejścia i chroń wolny kapitał (${liq_usd:,.0f} w rezerwie) do czasu uspokojenia wiadomości i indeksu GPR.{pnl_note}"
     if rec.rule_triggered == "SAFE_HAVEN_ROTATION":
-        return "Plan HITL: utrzymuj lub zwiększ udział bezpiecznej przystani, aby amortyzować zmienność portfela."
+        return f"Plan HITL: utrzymuj lub zwiększ udział bezpiecznej przystani (obecnie płynność {liq_pct:.0f}% portfela), aby amortyzować zmienność."
     if rec.rule_triggered == "SAFE_HAVEN_BUFFER":
-        return "Plan HITL: zachowaj ten bufor płynności na przyszłe okazje lub ochronę przed głębszą korektą."
+        return f"Plan HITL: zachowaj ten bufor płynności ({w_pct:.0f}% portfela) na przyszłe okazje po korekcie lub ochronę przed zmiennością."
     if rec.action == "SILNE KUP":
-        size_hint = "mniejszymi transzami DCA (ze względu na podwyższony VaR)" if var95 >= 4.5 else "w 2–3 transzach DCA"
-        return f"Plan HITL: pełna zgodność sygnałów — rozważ stopniowe wejście {size_hint}."
+        if liq_usd > 0 and liq_pct < 8.0 and rec.scope != "SAFE_HAVEN":
+            return f"Plan HITL: silna zgodność sygnałów, ale niska rezerwa gotówki ({liq_pct:.0f}% / ${liq_usd:,.0f}) — ewentualne wejście rozważ przez rotację z nadważonej pozycji.{pnl_note}"
+        tranche = _usd_range(0.15, 0.25, liq_usd) if liq_usd >= 200 else ""
+        size_hint = "mniejszymi transzami DCA (podwyższony VaR)" if var95 >= 4.5 else "w 2–3 transzach DCA"
+        return f"Plan HITL: pełna zgodność sygnałów — rozważ stopniowe wejście {size_hint}{tranche}.{pnl_note}"
     if rec.action == "KUP":
-        return "Plan HITL: przewaga sygnałów popytowych — rozważ ostrożne dokupienie w transzach lub obserwację wsparcia."
+        if w_pct >= 35.0:
+            return f"Plan HITL: sygnał popytowy, ale {rec.symbol} stanowi już {w_pct:.0f}% portfela — zamiast mocno dokupować, pilnuj dywersyfikacji (HHI).{pnl_note}"
+        tranche = _usd_range(0.10, 0.20, liq_usd) if liq_usd >= 200 else ""
+        return f"Plan HITL: przewaga popytu — rozważ ostrożne dokupienie w transzach{tranche} lub obserwację wsparcia.{pnl_note}"
     if rec.action == "SPRZEDAJ":
-        return "Plan HITL: rozważ redukcję 20–40% pozycji do USDT/PAXG (możesz sprawdzić efekt w Symulatorze sprzedaży)."
+        amt = _usd_range(0.20, 0.35, val_usd)
+        wt_txt = f" ({w_pct:.0f}% portfela)" if w_pct >= 1 else ""
+        return f"Plan HITL: rozważ redukcję 20–35% pozycji{wt_txt}{amt} do USDT/PAXG (sprawdź wpływ na VaR i 19% PIT-38 w Symulatorze sprzedaży).{pnl_note}"
     if rec.action == "WSTRZYMAJ SIĘ":
-        return "Plan HITL: wstrzymaj się z zakupem i poczekaj na czytelniejszy zwrot trendu oraz poprawę nastroju newsów."
-    return "Plan HITL: utrzymuj bieżącą pozycję bez gwałtownych ruchów i monitoruj zachowanie kursu wobec średnich SMA."
+        return f"Plan HITL: wstrzymaj się z zakupem i zachowaj wolny kapitał do czasu wyraźniejszego zwrotu trendu oraz poprawy sentymentu.{pnl_note}"
+    wt_txt = f" ({w_pct:.0f}% portfela)" if w_pct >= 1 else ""
+    return f"Plan HITL: utrzymuj bieżącą pozycję{wt_txt} bez gwałtownych ruchów i kontroluj zachowanie kursu wobec średnich SMA.{pnl_note}"
 
 
 def _invalidation_condition_pl(
     rec: Recommendation,
     macro: BehavioralMacroSnapshot,
+    technical_details: dict[str, Any] | None = None,
 ) -> str:
-    """Krótki, mierzalny warunek, który zmieni bieżącą rekomendację na inną."""
+    """Krótki, mierzalny warunek z konkretnymi poziomami cenowymi SMA20/SMA50, który zmieni rekomendację."""
+    td = technical_details or {}
+    sma20_s = _fmt_price_compact(td.get("sma_20") or td.get("sma_short"))
+    sma50_s = _fmt_price_compact(td.get("sma_50") or td.get("sma_long"))
+    sma20_ref = f"SMA20 ({sma20_s})" if sma20_s else "SMA20"
+    sma50_ref = f"SMA50 ({sma50_s})" if sma50_s else "SMA50"
+
     if rec.protective_override:
-        return "Spadek indeksu GPR poniżej 1.25× średniej 30D oraz poprawa sentymentu NLP powyżej -0.10 zdejmą blokadę ochronną."
+        return f"Spadek GPR poniżej 1.25× MA30 oraz poprawa sentymentu NLP powyżej -0.10 (przy utrzymaniu kursu nad {sma20_ref}) zdejmą blokadę ochronną."
     if rec.rule_triggered in {"SAFE_HAVEN_ROTATION", "SAFE_HAVEN_BUFFER"}:
-        return "Uspokojenie zmienności (VaR portfela w normie) i silne sygnały KUP na rynku pozwolą stopniowo uruchomić rezerwę."
+        return "Uspokojenie zmienności (VaR portfela w normie) i pojawienie się potwierdzonych sygnałów KUP pozwolą stopniowo uruchomić rezerwę."
     if rec.action == "SPRZEDAJ":
-        return "Powrót kursu nad SMA20 (wynik techniczny > +0.10) oraz wygaśnięcie negatywnych newsów zmienią sygnał na TRZYMAJ/KUP."
+        return f"Powrót kursu powyżej {sma20_ref} (technika > +0.10) oraz wygaśnięcie negatywnych newsów zmienią sygnał na TRZYMAJ/KUP."
     if rec.action in {"KUP", "SILNE KUP"}:
-        return "Utrata impetu (technika < 0), przegrzanie RSI powyżej 70 lub skok ryzyka GPR zneutralizują zalecenie zakupu."
+        return f"Spadek kursu pod {sma20_ref} (technika < 0), przegrzanie RSI > 70 lub skok ryzyka GPR zneutralizują zalecenie zakupu."
     if rec.action == "WSTRZYMAJ SIĘ":
-        return "Przełamanie trendu w górę (technika ≥ +0.20) przy neutralnym lub pozytywnym NLP (≥ +0.10) otworzy sygnał KUP."
+        return f"Trwałe wybicie nad {sma20_ref} (technika ≥ +0.20) przy co najmniej neutralnym NLP (≥ +0.10) otworzy sygnał KUP."
     if macro.gpr_is_elevated:
-        return "Uspokojenie napięć GPR i wybicie techniki powyżej +0.25 przesuną ocenę na KUP; pogłębienie spadku poniżej -0.25 na SPRZEDAJ."
-    return "Wybicie techniki powyżej +0.25 przy wsparciu NLP przesunie ocenę na KUP, a spadek poniżej -0.25 lub szok GPR — na SPRZEDAJ."
+        return f"Uspokojenie napięć GPR i wybicie nad {sma20_ref} przesuną ocenę na KUP; utrata {sma50_ref} i spadek wyniku poniżej -0.25 na SPRZEDAJ."
+    return f"Wybicie nad {sma20_ref} przy wsparciu NLP przesunie ocenę na KUP, a spadek pod {sma50_ref} lub szok GPR — na SPRZEDAJ."
 
 
 class TemplateRationaleProvider(RationaleProvider):
-    """Buduje przejrzyste, ustrukturyzowane (4 krótkie punkty) uzasadnienia w języku polskim."""
+    """Buduje przejrzyste, spersonalizowane (4 krótkie punkty) uzasadnienia w języku polskim."""
 
     def generate_rationale(
         self,
@@ -1452,7 +1511,8 @@ class TemplateRationaleProvider(RationaleProvider):
     ) -> str:
         lines: list[str] = []
         var95 = float(technical_details.get("var_95_daily_pct", 0.0) or 0.0)
-        plan_txt = _action_plan_pl(recommendation, var95)
+        personal = technical_details.get("personal_context") if isinstance(technical_details, dict) else None
+        plan_txt = _action_plan_pl(recommendation, var95, personal=personal if isinstance(personal, dict) else None)
 
         # 1. Powód decyzji + konkretny plan działania HITL
         if recommendation.protective_override:
@@ -1512,9 +1572,9 @@ class TemplateRationaleProvider(RationaleProvider):
             f"GPR = {macro_snapshot.gpr_value:.1f} pkt ({gpr_state}, {macro_snapshot.gpr_spike_ratio:.2f}× MA30).{hl_part}"
         )
 
-        # 4. Warunek zmiany decyzji
+        # 4. Warunek zmiany decyzji (z konkretnymi poziomami SMA20/SMA50)
         lines.append(
-            f"**Co zmieni decyzję:** {_invalidation_condition_pl(recommendation, macro_snapshot)}"
+            f"**Co zmieni decyzję:** {_invalidation_condition_pl(recommendation, macro_snapshot, technical_details)}"
         )
 
         return "\n".join(lines)
@@ -1644,9 +1704,16 @@ class GeminiRationaleProvider(RationaleProvider):
                 "rsi": it.get("rsi"),
                 "trend": it.get("trend"),
                 "var95": it.get("var95"),
+                "sma20": it.get("sma_20"),
+                "sma50": it.get("sma_50"),
+                "atr_pct": it.get("atr_pct"),
                 "nlp": it["sentiment_score"],
                 "headline": (it.get("top_headline") or "")[:85],
             }
+            if it.get("weight_pct"):
+                row["weight_pct"] = it["weight_pct"]
+            if it.get("value_usd"):
+                row["value_usd"] = it["value_usd"]
             if it.get("avg_buy_price"):
                 row["avg_buy_price"] = it["avg_buy_price"]
                 row["current_price"] = it.get("current_price")
@@ -1671,16 +1738,20 @@ class GeminiRationaleProvider(RationaleProvider):
         ck = "batch_rat:" + hashlib.sha256(cache_sig.encode("utf-8")).hexdigest()[:28]
 
         prompt = (
-            "Doradca portfelowy AI (HITL). Zwróć WYŁĄCZNIE poprawny JSON (bez ```):\n"
-            '{"portfolio_summary":"3 krótkie zdania PL o stanie portfela, PnL/SL-TP, ryzyku VaR/GPR i priorytecie.",'
+            "Jesteś osobistym doradcą portfelowym AI (HITL). Zwróć WYŁĄCZNIE poprawny JSON (bez ```):\n"
+            '{"portfolio_summary":"3 konkretne zdania PL: bilans/PnL i koncentracja portfela (HHI/VaR), wpływ klimatu makro/GPR oraz 1 główny priorytet działania na dziś (z kwotą lub % dla największego ryzyka/szansy).",'
             '"rationales":{"<id>":"**Wniosek i plan działania:** ...\\n**Technika i ryzyko:** ...\\n'
             '**Sentyment i makro:** ...\\n**Co zmieni decyzję:** ..."}}\n'
-            "Reguły: maks. 1 krótkie zdanie na punkt, język PL bez kodów EN; avg_buy_price/unrealized_pnl_pct użyj wyłącznie do psychologii/SL-TP (nie zmieniaj sygnału).\n"
+            "Reguły merytoryczne:\n"
+            "- Maks. 1–2 zwięzłe, konkretne zdania na punkt, po polsku, bez kodów EN typu ABOVE_ZERO/SAFE_HAVEN.\n"
+            "- Dla pozycji z portfela odnieś się do realnego udziału (weight_pct), kwoty (value_usd), dostępnej płynności (liquid_capital_usd) oraz strategii użytkownika (strategy_profile) — unikaj pustych ogólników typu 'monitoruj rynek'.\n"
+            "- Jeśli podano avg_buy_price/unrealized_pnl_pct/sl_tp_trigger, wykorzystaj je wyłącznie do zarządzania pozycją, psychologii (efekt dyspozycji) i progów SL/TP (nie zmieniaj obiektywnej akcji).\n"
+            "- W punkcie 'Co zmieni decyzję' podawaj konkretne poziomy cenowe z sma20/sma50 lub progi GPR/NLP.\n"
             f"Portfel:{_compact_json(portfolio_summary_data)}\n"
             f"Makro:{_compact_json(macro_compact)}\n"
             f"Aktywa:{_compact_json(compact_items)}"
         )
-        max_out = min(2000, 320 + 185 * len(compact_items))
+        max_out = min(2300, 380 + 215 * len(compact_items))
         try:
             raw = self._call_gemini(
                 prompt,

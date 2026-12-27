@@ -102,6 +102,7 @@ class BrainAgent:
         dispatch_external_alerts: bool = False,
         network: str = "auto",
         wallet_entries: list[dict[str, Any]] | None = None,
+        prefetched_extraction: dict[str, Any] | None = None,
     ) -> AnalysisCycleResult:
         """Uruchamia pełny cykl MAS (z jednym atomowym zapisem profilu do Cloud Storage na końcu)."""
         with self.db.batch_sync():
@@ -112,6 +113,7 @@ class BrainAgent:
                 dispatch_external_alerts=dispatch_external_alerts,
                 network=network,
                 wallet_entries=wallet_entries,
+                prefetched_extraction=prefetched_extraction,
             )
 
     def _run_full_cycle_impl(
@@ -122,6 +124,7 @@ class BrainAgent:
         dispatch_external_alerts: bool = False,
         network: str = "auto",
         wallet_entries: list[dict[str, Any]] | None = None,
+        prefetched_extraction: dict[str, Any] | None = None,
     ) -> AnalysisCycleResult:
         """Właściwa realizacja pełnego cyklu MAS: Portfel(e) Multi-chain -> Scraper -> NLP+GPR -> Technika+VaR+CAPM -> Decyzje -> Alerty."""
         fallback_demo = use_demo_wallet or self.offline_mode
@@ -157,14 +160,56 @@ class BrainAgent:
 
         # 2. Agent 1 (Scraper): pobranie danych ilościowych, Fear&Greed, GPR i wiadomości/Social
         paper_ids_pre = [p["coingecko_id"] for p in self.db.get_paper_positions()]
-        extracted = self.scraper.run_extraction(
-            extra_asset_ids=list(dict.fromkeys(portfolio_ids + paper_ids_pre)),
-            historical_days=historical_days,
-            fetch_history_for_all=True,
-        )
-        market_snapshots = extracted["market_snapshots"]
-        macro: BehavioralMacroSnapshot = extracted["macro_snapshot"]
-        raw_news = extracted["raw_news"]
+        if prefetched_extraction is not None:
+            market_snapshots = dict(prefetched_extraction.get("market_snapshots") or {})
+            macro = prefetched_extraction["macro_snapshot"]
+            raw_news = list(prefetched_extraction.get("raw_news") or [])
+            extracted = {
+                "market_snapshots": market_snapshots,
+                "macro_snapshot": macro,
+                "raw_news": raw_news,
+                "market_source": str(prefetched_extraction.get("market_source") or "prefetched"),
+            }
+            self.db.upsert_market_snapshots(market_snapshots)
+            fg_rows = prefetched_extraction.get("fg_rows")
+            if isinstance(fg_rows, list) and fg_rows:
+                self.db.upsert_macro_indicators("FEAR_GREED", fg_rows)
+            gpr_rows = prefetched_extraction.get("gpr_rows")
+            if isinstance(gpr_rows, list) and gpr_rows:
+                self.db.upsert_macro_indicators("GPR", gpr_rows)
+
+            active_wl_pre = self.db.get_active_watchlist()
+            needed_ids = list(dict.fromkeys(portfolio_ids + paper_ids_pre + active_wl_pre + SAFE_HAVEN_ASSETS))
+            prefetched_histories = prefetched_extraction.get("price_histories") or {}
+            missing_hist_ids: list[str] = []
+            for cid in needed_ids:
+                df_h = prefetched_histories.get(cid)
+                if df_h is not None and not df_h.empty:
+                    src_h = (
+                        str(df_h["source"].dropna().iloc[-1])
+                        if ("source" in df_h.columns and not df_h["source"].dropna().empty)
+                        else "coingecko"
+                    )
+                    self.db.save_price_history(cid, df_h, source=src_h)
+                else:
+                    missing_hist_ids.append(cid)
+
+            missing_snap_ids = [cid for cid in needed_ids if cid not in market_snapshots]
+            if missing_snap_ids:
+                extra_snaps = self.scraper.market_provider.fetch_current_markets(missing_snap_ids)
+                market_snapshots.update(extra_snaps)
+                self.db.upsert_market_snapshots(extra_snaps)
+            for cid in missing_hist_ids:
+                self.scraper.market_provider.fetch_historical_series(cid, days=historical_days)
+        else:
+            extracted = self.scraper.run_extraction(
+                extra_asset_ids=list(dict.fromkeys(portfolio_ids + paper_ids_pre)),
+                historical_days=historical_days,
+                fetch_history_for_all=True,
+            )
+            market_snapshots = extracted["market_snapshots"]
+            macro: BehavioralMacroSnapshot = extracted["macro_snapshot"]
+            raw_news = extracted["raw_news"]
 
         # 3. Moduł Kognitywny (NLP + ważenie GPR)
         scored_news = self.cognitive.score_news_batch(raw_news, macro)
@@ -243,6 +288,12 @@ class BrainAgent:
         # 6. Matryca Decyzyjna: Tor A (Portfel) + Tor B (Rynek & Safe Havens)
         recommendations: list[Recommendation] = []
         portfolio_id_set = set(portfolio_ids)
+        pos_risk_rules = normalize_position_risk_rules(self.db.get_setting("position_risk_rules", None))
+        sl_tp_triggers = evaluate_position_sl_tp(holdings, rules=pos_risk_rules)
+        holding_by_id = {h.coingecko_id: h for h in holdings}
+        from modules.cognitive import TemplateRationaleProvider
+
+        template_rat = TemplateRationaleProvider()
 
         for cid in all_target_ids:
             if cid in portfolio_id_set:
@@ -259,15 +310,42 @@ class BrainAgent:
                 scope=scope,
                 portfolio_risk=portfolio_risk,
             )
+            # Spersonalizowany szablon lokalny (uwzględnia wagę, kwotę pozycji, płynność, PnL, SL/TP oraz poziomy SMA20/50)
+            t_sig = tech_signals[cid]
+            c_sig = cog_signals[cid]
+            h_obj = holding_by_id.get(cid)
+            trig_obj = sl_tp_triggers.get(cid)
+            personal_ctx = {
+                "weight_pct": h_obj.weight_pct if h_obj is not None else 0.0,
+                "value_usd": h_obj.value_usd if h_obj is not None else 0.0,
+                "liquid_capital_usd": portfolio_risk.liquid_capital_usd,
+                "liquid_share_pct": portfolio_risk.liquid_share_pct,
+                "avg_buy_price": h_obj.avg_buy_price if (h_obj is not None and not h_obj.is_stablecoin) else None,
+                "unrealized_pnl_pct": h_obj.unrealized_pnl_pct if (h_obj is not None and not h_obj.is_stablecoin) else None,
+                "sl_tp_trigger": trig_obj["status"] if trig_obj else "",
+                "sl_tp_threshold_pct": trig_obj["threshold_pct"] if trig_obj else None,
+            }
+            rec.rationale = template_rat.generate_rationale(
+                recommendation=rec,
+                technical_details={
+                    "rsi": t_sig.rsi,
+                    "trend_direction": t_sig.trend_direction,
+                    "macd_signal": t_sig.macd_signal,
+                    "var_95_daily_pct": t_sig.var_95_daily_pct,
+                    "sma_20": t_sig.sma_short,
+                    "sma_50": t_sig.sma_long,
+                    "atr_pct": t_sig.atr_pct,
+                    "personal_context": personal_ctx,
+                },
+                cognitive_details={"top_headlines": c_sig.top_headlines},
+                macro_snapshot=macro,
+            )
             recommendations.append(rec)
 
         # 6b. Opcjonalne wzbogacenie uzasadnień i podsumowania portfela jednym zapytaniem Gemini AI
         rationale_engine = "Szablon lokalny"
         rationale_warning = ""
         portfolio_ai_summary = ""
-        pos_risk_rules = normalize_position_risk_rules(self.db.get_setting("position_risk_rules", None))
-        sl_tp_triggers = evaluate_position_sl_tp(holdings, rules=pos_risk_rules)
-        holding_by_id = {h.coingecko_id: h for h in holdings}
 
         if self.use_llm_rationale and self.gemini_rationale is not None and not self.offline_mode:
             # Optymalizacja tokenów: Gemini generuje opisy dla 100% pozycji portfelowych oraz maks. 4 najbardziej
@@ -302,9 +380,15 @@ class BrainAgent:
                     "rsi": t.rsi,
                     "trend": t.trend_direction,
                     "var95": t.var_95_daily_pct,
+                    "sma_20": t.sma_short,
+                    "sma_50": t.sma_long,
+                    "atr_pct": t.atr_pct,
                     "sentiment_score": rec.sentiment_score,
                     "top_headline": c.top_headlines[0]["title"] if c.top_headlines else "",
                 }
+                if h_obj is not None:
+                    item_payload["weight_pct"] = h_obj.weight_pct
+                    item_payload["value_usd"] = round(float(h_obj.value_usd), 2)
                 if h_obj is not None and h_obj.avg_buy_price and h_obj.avg_buy_price > 0 and not h_obj.is_stablecoin:
                     item_payload["current_price"] = h_obj.price_usd
                     item_payload["avg_buy_price"] = h_obj.avg_buy_price
@@ -315,8 +399,17 @@ class BrainAgent:
                         item_payload["sl_tp_threshold_pct"] = trig_obj["threshold_pct"]
                 batch_payload.append(item_payload)
 
+            d_cfg = self.decision_engine.config
+            d_w_sum = max(1e-6, d_cfg.weight_technical + d_cfg.weight_sentiment + d_cfg.weight_fear_greed)
+            strategy_profile = (
+                "Defensywny"
+                if (d_cfg.buy_threshold >= 0.29 or d_cfg.protective_gpr_ratio <= 1.18)
+                else ("Agresywny" if d_cfg.buy_threshold <= 0.18 else "Zbalansowany")
+            )
             port_data = {
+                "strategy_profile": f"{strategy_profile} (Tech {int(round(d_cfg.weight_technical/d_w_sum*100))}%/NLP {int(round(d_cfg.weight_sentiment/d_w_sum*100))}%)",
                 "total_value_usd": portfolio_risk.total_value_usd,
+                "liquid_capital_usd": portfolio_risk.liquid_capital_usd,
                 "liquid_share_pct": portfolio_risk.liquid_share_pct,
                 "var_95_daily_pct": portfolio_risk.var_95_daily_pct,
                 "hhi": portfolio_risk.hhi_concentration,
@@ -332,6 +425,7 @@ class BrainAgent:
                     {
                         "symbol": h.symbol,
                         "weight_pct": h.weight_pct,
+                        "value_usd": round(float(h.value_usd), 2),
                         **({"avg_buy_price": h.avg_buy_price, "unrealized_pnl_pct": h.unrealized_pnl_pct} if h.avg_buy_price else {}),
                     }
                     for h in holdings
