@@ -153,7 +153,7 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "title": "Szukaj okazji na rynku i testuj pomysły w Symulatorze",
                 "intro": "Chcesz ocenić zakup nowym kapitałem niezależnie od posiadanych już aktywów?",
                 "bullets": [
-                    ("Zakładka Okazje", "Skanuje najpłynniejsze kryptowaluty z całego rynku w separacji od Twojego portfela, oddzielając potwierdzone wyprzedania i wybicia od ryzykownych spadających noży."),
+                    ("Zakładka Okazje", "Skanuje najpłynniejsze kryptowaluty z całego rynku w separacji od Twojego portfela — przy każdej walucie wyświetla krótkie wyjaśnienie czym jest projekt i czego dotyczy oraz oddziela potwierdzone wyprzedania i wybicia od ryzykownych spadających noży."),
                     ("Śledzone i Symulator", "Dodawaj dowolne projekty przez wyszukiwarkę w „Śledzonych” oraz sprawdzaj wirtualne zakupy w „Symulatorze”, porównując prowadzenie pozycji przez AI z pasywnym trzymaniem."),
                 ],
             },
@@ -163,7 +163,7 @@ def get_user_guide_content() -> dict[str, list[dict[str, Any]]]:
                 "title": "Dopasuj strategię i włącz automatyczne raporty e-mail (08:00 / 20:00)",
                 "intro": "W zakładce „Reguły decyzji” wybierz jeden z 5 gotowych profili strategii (Defensywny, Zbalansowany, Techniczny, Kontrariański, Agresywny) lub dostrój progi ręcznie, a w zakładce „Raporty” ustaw wysyłkę Executive Digest od „Prywatny Doradca Portfelowy”:",
                 "bullets": [
-                    ("Wysyłka ręczna lub automatyczna (08:00 / 20:00)", "Po zalogowaniu na własny profil wpisz swój adres e-mail, wysyłaj raporty na żądanie lub włącz cykliczną wysyłkę automatyczną rano (08:00), wieczorem (20:00) albo dwa razy dziennie (czas polski). Bez logowania dostępny jest lokalny podgląd oraz pobieranie plików HTML i TXT."),
+                    ("Wysyłka ręczna lub automatyczna (08:00 / 20:00)", "Po zalogowaniu na własny profil wpisz swój adres e-mail, wysyłaj raporty na żądanie lub włącz cykliczną wysyłkę automatyczną rano (08:00), wieczorem (20:00) albo dwa razy dziennie (czas polski). Każdy raport otwiera ludzki, 4-sekcyjny komentarz doradczy łączący nastroje z newsów, wskaźniki, szanse i wnioski oraz Top 5 okazji z opisami projektów. Bez logowania dostępny jest lokalny podgląd oraz pobieranie plików HTML i TXT."),
                     ("Czat z Agentem AI i Streszczenie AI", "Oba pływające przyciski w prawym dolnym rogu działają w każdej zakładce — jednym kliknięciem streścisz bieżący ekran albo dopytasz Agenta o konkretny wskaźnik, ryzyko lub pozycję."),
                     ("Działanie Systemu i Słownik pojęć", "W zakładce „Działanie Systemu” obejrzysz prosty, animowany schemat współpracy modeli na przykładzie Zgodnego wzrostu i Blokady Ochronnej, a pod znakiem zapytania (?) oraz w „Słowniku” sprawdzisz definicję każdej miary."),
                 ],
