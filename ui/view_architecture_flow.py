@@ -1043,12 +1043,24 @@ def _fg_human_pl(val: float) -> str:
 def _engine_human_label(nlp_engine: str) -> str:
     low = (nlp_engine or "").lower()
     if "finbert+gemini" in low:
-        return "FinBERT + Gemini AI (Hybryda 55/45)"
+        return "FinBERT + Gemini AI (55/45)"
     if "finbert" in low and "fallback" not in low:
         return "FinBERT (model finansowy)"
     if "gemini" in low and "brak" not in low and "fallback" not in low:
         return "Google Gemini AI (NLP)"
     return "Leksykon finansowo-geopolityczny"
+
+
+def _rationale_short_badge(rationale_engine: str) -> str:
+    """Zwięzła etykieta mieszcząca się czysto w ramce etapu 4 (bez ucinania w połowie nazwy)."""
+    low = (rationale_engine or "").lower()
+    if "gemini" in low:
+        if "flash-lite" in low:
+            return "Gemini Flash-Lite"
+        if "2.5-flash" in low:
+            return "Gemini 2.5 Flash"
+        return "Google Gemini AI"
+    return "Szablon lokalny"
 
 
 def _why_decision_human_pl(data: dict[str, Any]) -> str:
@@ -1541,7 +1553,7 @@ def build_architecture_flow_html(flow_data: dict[str, Any], dark_mode: bool = Fa
         <text class="n-sub" x="724" y="221">• Co zmieni decyzję?</text>
         <text class="n-sub" x="724" y="238">• Kontekst Twojego PnL</text>
         <rect x="724" y="252" width="134" height="28" fill="#F4F4EE" stroke="#C9C9C2" stroke-width="1"/>
-        <text class="n-mono" x="731" y="270" fill="#A66A00">{html_lib.escape(rationale_engine[:18])}</text>
+        <text class="n-mono" x="791" y="270" text-anchor="middle" fill="#A66A00">{html_lib.escape(_rationale_short_badge(rationale_engine))}</text>
       </g>
 
       <g id="stage-5" class="stage-group" data-stage="5">
@@ -1647,7 +1659,18 @@ def build_architecture_flow_html(flow_data: dict[str, Any], dark_mode: bool = Fa
     document.getElementById('story-body').textContent = st.body;
     document.getElementById('story-takeaway').textContent = st.takeaway;
     document.getElementById('progress-fill').style.width = (stepNum * 20) + '%';
+    syncFrameHeight();
   }}
+
+  function syncFrameHeight() {{
+    try {{
+      if (window.frameElement) {{
+        const h = Math.max(700, Math.ceil(document.documentElement.scrollHeight + 14));
+        window.frameElement.style.height = h + 'px';
+      }}
+    }} catch (e) {{}}
+  }}
+  window.addEventListener('resize', syncFrameHeight);
 
   btnPlay.addEventListener('click', () => {{
     playing = !playing;
@@ -1814,7 +1837,7 @@ def render_architecture_flow_tab(db: DatabaseManager, cycle: AnalysisCycleResult
             "unrealized_pnl_pct": holding.unrealized_pnl_pct if holding else None,
         }
 
-        components.html(build_architecture_flow_html(flow_data, dark_mode=is_dark_theme()), height=665, scrolling=False)
+        components.html(build_architecture_flow_html(flow_data, dark_mode=is_dark_theme()), height=770, scrolling=False)
 
     # 3 zwięzłe karty podsumowujące dla nietechnicznego odbiorcy
     st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)

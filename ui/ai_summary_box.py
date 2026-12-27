@@ -146,7 +146,7 @@ def ensure_fallback_page_summary(active_page: str, db: Any, cycle: Any) -> None:
         nlp_eng = getattr(cycle, "nlp_engine", "FinBERT + Gemini") if cycle else "FinBERT + Gemini"
         recs = getattr(cycle, "recommendations", []) or [] if cycle else []
         locks_n = sum(1 for r in recs if getattr(r, "protective_override", False))
-        macro = getattr(cycle, "macro", None) if cycle else None
+        macro = getattr(cycle, "macro_snapshot", None) if cycle else None
         ctx = {
             "nlp_engine": nlp_eng,
             "rationale_engine": getattr(cycle, "rationale_engine", "Gemini AI") if cycle else "Gemini AI",
