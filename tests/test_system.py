@@ -953,6 +953,19 @@ class TestMultiAgentPortfolioSystem(unittest.TestCase):
             self.assertEqual(b1, b2)
             self.assertEqual(mock_pipe.call_count, 1)
 
+        # 6. Profile strategii w Regułach decyzji (Defensywny < Zbalansowany < Agresywny)
+        from ui.view_decision_rules import _PRESETS, _compute_risk_appetite_score, _matches_preset
+
+        self.assertEqual(len(_PRESETS), 5)
+        self.assertIn("aggressive", _PRESETS)
+        self.assertIn("contrarian", _PRESETS)
+        s_def = _compute_risk_appetite_score(_PRESETS["defensive"]["cfg"])
+        s_bal = _compute_risk_appetite_score(_PRESETS["balanced"]["cfg"])
+        s_agg = _compute_risk_appetite_score(_PRESETS["aggressive"]["cfg"])
+        self.assertLess(s_def, s_bal)
+        self.assertLess(s_bal, s_agg)
+        self.assertTrue(_matches_preset(_PRESETS["aggressive"]["cfg"], _PRESETS["aggressive"]["cfg"]))
+
     def test_custom_demo_portfolio_and_sell_simulator(self) -> None:
         from core.models import AssetHolding
         from modules.sell_simulator import simulate_portfolio_sale
