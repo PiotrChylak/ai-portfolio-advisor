@@ -1738,20 +1738,26 @@ class GeminiRationaleProvider(RationaleProvider):
         ck = "batch_rat:" + hashlib.sha256(cache_sig.encode("utf-8")).hexdigest()[:28]
 
         prompt = (
-            "Jesteś osobistym doradcą portfelowym AI (HITL). Zwróć WYŁĄCZNIE poprawny JSON (bez ```):\n"
-            '{"portfolio_summary":"3 konkretne zdania PL: bilans/PnL i koncentracja portfela (HHI/VaR), wpływ klimatu makro/GPR oraz 1 główny priorytet działania na dziś (z kwotą lub % dla największego ryzyka/szansy).",'
+            "Jesteś doświadczonym, empatycznym osobistym doradcą portfelowym AI (HITL). Pisz naturalnym, ludzkim językiem po polsku — "
+            "nie recytuj suchych liczb jak tabela, lecz łącz wiadomości, nastroje i wskaźniki w zrozumiałe wnioski, szanse i ryzyka. "
+            "Zwróć WYŁĄCZNIE poprawny JSON (bez ```):\n"
+            '{"portfolio_summary":"Dokładnie 4 zwięzłe akapity oddzielone \\n (po 2 krótkie, ludzkie zdania każdy):\\n'
+            '**Nastroje i długofalowy wpływ wiadomości:** streść dominujący ton i główne wątki z top_market_news — wskaż, co jest krótkotrwałym szumem, a co może wpływać na rynek długofalowo.\\n'
+            '**Jak czytać to razem ze wskaźnikami:** połącz ten klimat informacyjny ze stanem technicznym portfela, ryzykiem (VaR/HHI) oraz makro (Fear & Greed, GPR) i wyjaśnij prosto, co z tego wynika.\\n'
+            '**Szanse i główne ryzyka:** wskaż realne szanse na najbliższe dni/tygodnie oraz największe zagrożenia dla kapitału.\\n'
+            '**Wniosek doradczy dla Ciebie na dziś:** spokojna, konkretna rekomendacja dopasowana do strategii (strategy_profile), płynności (liquid_capital_usd) i ewentualnego PnL.",'
             '"rationales":{"<id>":"**Wniosek i plan działania:** ...\\n**Technika i ryzyko:** ...\\n'
             '**Sentyment i makro:** ...\\n**Co zmieni decyzję:** ..."}}\n'
             "Reguły merytoryczne:\n"
-            "- Maks. 1–2 zwięzłe, konkretne zdania na punkt, po polsku, bez kodów EN typu ABOVE_ZERO/SAFE_HAVEN.\n"
-            "- Dla pozycji z portfela odnieś się do realnego udziału (weight_pct), kwoty (value_usd), dostępnej płynności (liquid_capital_usd) oraz strategii użytkownika (strategy_profile) — unikaj pustych ogólników typu 'monitoruj rynek'.\n"
+            "- Pisz przystępnie i rzeczowo jak człowiek rozmawiający z klientem, bez kodów EN (ABOVE_ZERO, SAFE_HAVEN) i bez pustych ogólników typu 'monitoruj rynek'.\n"
+            "- W opisach pojedynczych aktywów (maks. 1–2 zdania na punkt) nie powtarzaj mechanicznie samych liczb — tłumacz, CO układ wykresu i newsy oznaczają w praktyce, odnosząc się do udziału (weight_pct), kwoty (value_usd), płynności i strategii.\n"
             "- Jeśli podano avg_buy_price/unrealized_pnl_pct/sl_tp_trigger, wykorzystaj je wyłącznie do zarządzania pozycją, psychologii (efekt dyspozycji) i progów SL/TP (nie zmieniaj obiektywnej akcji).\n"
             "- W punkcie 'Co zmieni decyzję' podawaj konkretne poziomy cenowe z sma20/sma50 lub progi GPR/NLP.\n"
             f"Portfel:{_compact_json(portfolio_summary_data)}\n"
             f"Makro:{_compact_json(macro_compact)}\n"
             f"Aktywa:{_compact_json(compact_items)}"
         )
-        max_out = min(2300, 380 + 215 * len(compact_items))
+        max_out = min(2900, 680 + 225 * len(compact_items))
         try:
             raw = self._call_gemini(
                 prompt,

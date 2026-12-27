@@ -1491,6 +1491,35 @@ class TestMultiAgentPortfolioSystem(unittest.TestCase):
         self.assertNotIn("**", html_body)
         self.assertIn("Twoja pozycja:", text_body)
         self.assertIn("Co zmieni decyzję:", text_body)
+        # Holistyczny, ludzki komentarz doradczy w raporcie nawet bez zewnętrznego Gemini (fallback)
+        self.assertIn("Komentarz doradczy — nastroje, wskaźniki i szanse", html_body)
+        self.assertIn("Nastroje i długofalowy wpływ wiadomości", html_body)
+        self.assertIn("Szanse i główne ryzyka", html_body)
+        self.assertIn("Wniosek doradczy dla Ciebie na dziś", html_body)
+        self.assertIn("KOMENTARZ DORADCZY", text_body)
+
+        # Strukturalny 4-blokowy komentarz z Gemini również renderuje się bez surowych gwiazdek Markdown
+        gem_summary = (
+            "**Nastroje i długofalowy wpływ wiadomości:** Rynek reaguje nerwowo na nagłówki regulacyjne, ale fundamenty sieci pozostają nienaruszone.\n"
+            "**Jak czytać to razem ze wskaźnikami:** Strach w połączeniu z wyprzedaniem RSI tworzy fazę wyczekiwania.\n"
+            "**Szanse i główne ryzyka:** Stopniowe wejście po stabilizacji może dać przewagę, lecz pilnuj ryzyka koncentracji.\n"
+            "**Wniosek doradczy dla Ciebie na dziś:** Zachowaj spokój i trzymaj bufor płynności na potwierdzenie zwrotu."
+        )
+        _, html_gem, text_gem = nm.build_digest_report(
+            portfolio_risk=PortfolioRiskSummary(total_value_usd=10000.0, liquid_share_pct=20.0, var_95_daily_pct=3.4),
+            macro=macro,
+            recommendations=[rec],
+            alerts=[],
+            ai_summary=gem_summary,
+            opportunities=[],
+            holdings=[holding],
+            technical_signals={"solana": tech},
+        )
+        self.assertIn("Gemini AI", html_gem)
+        self.assertIn("fundamenty sieci pozostają nienaruszone", html_gem)
+        self.assertNotIn("**", html_gem)
+        self.assertIn("KOMENTARZ DORADCZY AI", text_gem)
+        self.assertNotIn("**", text_gem)
 
     def test_rigorous_scientific_math_audit(self) -> None:
         """

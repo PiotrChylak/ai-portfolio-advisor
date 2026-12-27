@@ -495,6 +495,162 @@ class NotificationManager:
 
         top_news = _select_top_news(all_news, limit=4)
 
+        def _build_human_market_synthesis() -> str:
+            """
+            Tworzy ludzką, holistyczną syntezę rynku, nastrojów z wiadomości, ich długofalowego wpływu
+            oraz połączenia ze wskaźnikami i szansami (używana w raporcie, gdy brak komentarza z Gemini).
+            """
+            pos_c = sum(1 for n in all_news if n.sentiment_label == "POSITIVE")
+            neg_c = sum(1 for n in all_news if n.sentiment_label == "NEGATIVE")
+            geo_c = sum(1 for n in all_news if n.is_geopolitical)
+            avg_s = (sum(n.gpr_adjusted_score for n in all_news) / len(all_news)) if all_news else 0.0
+            lead_hl = _clean_plain(top_news[0].title)[:95] if top_news else ""
+            lead_src = _clean_plain(top_news[0].source) if top_news else "rynek"
+
+            # 1. Nastroje z newsów i możliwy wpływ długofalowy
+            if neg_c > pos_c and (avg_s <= -0.10 or geo_c >= 2):
+                mood_txt = (
+                    f"W mediach dominuje dziś ton ostrożności i niepokoju ({neg_c} negatywnych wobec {pos_c} pozytywnych wzmianek"
+                    + (f", na czele z doniesieniem ({lead_src}): „{lead_hl}”" if lead_hl else "")
+                    + "). "
+                )
+                if geo_c >= 1 or macro.gpr_is_elevated:
+                    mood_txt += (
+                        "Wątki geopolityczne i regulacyjne potrafią podbijać zmienność na wiele dni i zniechęcać duży kapitał "
+                        "do agresywnych zakupów, choć historycznie wygasają szybciej, gdy nie przekładają się na trwały odpływ płynności."
+                    )
+                else:
+                    mood_txt += (
+                        "Część tej presji ma charakter krótkoterminowego szumu informacyjnego, ale utrzymujący się słabszy sentyment "
+                        "zwykle wydłuża fazę konsolidacji zanim popyt odzyska inicjatywę."
+                    )
+            elif pos_c > neg_c and avg_s >= 0.08:
+                mood_txt = (
+                    f"Wiadomości rynkowe budują konstruktywny klimat ({pos_c} pozytywnych wobec {neg_c} negatywnych sygnałów"
+                    + (f", m.in. z {lead_src}: „{lead_hl}”" if lead_hl else "")
+                    + "). Taki napływ dobrych informacji stopniowo odbudowuje zaufanie i w dłuższym horyzoncie wspiera napływ "
+                    "kapitału instytucjonalnego oraz utrzymanie trendu wzrostowego."
+                )
+            else:
+                mood_txt = (
+                    f"Obraz z wiadomości jest dziś zróżnicowany i pozbawiony jednego dominującego katalizatora "
+                    f"({pos_c} pozytywnych vs {neg_c} negatywnych materiałów"
+                    + (f"; najgłośniejszy temat ({lead_src}): „{lead_hl}”" if lead_hl else "")
+                    + "). W takich warunkach rynek częściej porusza się ruchem bocznym i czeka na wyraźniejszy impuls makro lub regulacyjny."
+                )
+
+            # 2. Jak połączyć nastroje ze wskaźnikami technicznymi i ryzykiem
+            sell_syms = [r.symbol for r in portfolio_recs if r.action == "SPRZEDAJ"]
+            buy_syms = [r.symbol for r in portfolio_recs if r.action in {"KUP", "SILNE KUP"}]
+            ov_syms = [r.symbol for r in portfolio_recs if r.protective_override]
+            if macro.fear_greed_value <= 25:
+                fg_read = (
+                    f"Indeks Fear & Greed na niskim poziomie ({macro.fear_greed_value:.0f}/100) potwierdza wyraźny strach na rynku — "
+                    "wskaźniki techniczne są wtedy często osłabione, ale z perspektywy kontrariańskiej emocje są już mocno schłodzone."
+                )
+            elif macro.fear_greed_value >= 72:
+                fg_read = (
+                    f"Wysoki Fear & Greed ({macro.fear_greed_value:.0f}/100) ostrzega przed narastającą euforią — nawet jeśli wykresy wyglądają dobrze, "
+                    "rośnie ryzyko gwałtownej korekty realizującej zyski."
+                )
+            else:
+                fg_read = (
+                    f"Nastroje tłumu (Fear & Greed {macro.fear_greed_value:.0f}/100) pozostają zrównoważone, więc o kierunku "
+                    "decyduje dziś głównie czysta struktura trendu na wykresach i selektywne wiadomości."
+                )
+            if ov_syms:
+                combo_extra = (
+                    f" Dla {', '.join(ov_syms[:3])} aktywowała się Blokada Ochronna — wykres wyglądałby jeszcze na wzrostowy, "
+                    "ale nagłe pogorszenie tła informacyjnego i GPR nakazuje ostrożność zamiast ślepego podążania za wykresem."
+                )
+            elif sell_syms and not buy_syms:
+                combo_extra = (
+                    f" W Twoim portfelu przeważa dziś słabszy obraz techniczny (sygnały defensywne dla {', '.join(sell_syms[:3])}), "
+                    f"przy dziennym ryzyku VaR {portfolio_risk.var_95_daily_pct:.1f}% — rynek prosi o cierpliwość i ochronę zysków."
+                )
+            elif buy_syms:
+                combo_extra = (
+                    f" Wskaźniki wspierają stronę popytową (szczególnie dla {', '.join(buy_syms[:3])}), "
+                    f"a dzienny VaR portfela ({portfolio_risk.var_95_daily_pct:.1f}%) pozwala myśleć o selektywnym działaniu."
+                )
+            else:
+                combo_extra = (
+                    f" Większość pozycji w portfelu pozostaje w strefie wyczekiwania (dzienny VaR {portfolio_risk.var_95_daily_pct:.1f}%), "
+                    "co sugeruje brak potrzeby nerwowych ruchów."
+                )
+            indicators_txt = fg_read + combo_extra
+
+            # 3. Szanse i główne ryzyka
+            best_opp_syms = [
+                f"{o.symbol} ({o.verdict.lower()})"
+                for o in top_opportunities[:2]
+                if o.setup_kind in {"MEAN_REVERSION", "BREAKOUT"}
+            ]
+            if best_opp_syms and macro.fear_greed_value <= 35:
+                chance_part = (
+                    f"Po stronie szans: okresy schłodzonych nastrojów tworzą zwykle najlepsze długofalowe okna do spokojnego "
+                    f"zbierania mocnych projektów w transzach (skaner wyróżnia dziś m.in. {', '.join(best_opp_syms)})."
+                )
+            elif best_opp_syms:
+                chance_part = (
+                    f"Po stronie szans: selektywny popyt widoczny jest w skanerze m.in. na {', '.join(best_opp_syms)}, "
+                    "co daje potencjał do rotacji kapitału w silniejsze układy bez pogoni za przegrzanym rynkiem."
+                )
+            else:
+                chance_part = (
+                    "Po stronie szans: cierpliwe trzymanie rezerwy gotówki daje dziś największą przewagę — pozwoli wejść po lepszych cenach, "
+                    "gdy rynek potwierdzi stabilizację i wygaśnięcie presji podażowej."
+                )
+
+            risk_bits: list[str] = []
+            if macro.gpr_is_elevated:
+                risk_bits.append(f"podwyższone napięcie geopolityczne (GPR {macro.gpr_value:.0f} pkt)")
+            if portfolio_risk.hhi_concentration >= 0.40:
+                risk_bits.append(f"wysoka koncentracja portfela (HHI {portfolio_risk.hhi_concentration:.2f})")
+            if sl_tp_map:
+                sl_syms = [v["symbol"] for v in sl_tp_map.values() if v.get("status") == "STOP_LOSS"]
+                if sl_syms:
+                    risk_bits.append(f"przekroczony próg Stop-Loss na {', '.join(sl_syms[:3])}")
+            risk_part = (
+                f" Głównym czynnikiem ryzyka do pilnowania jest obecnie {' oraz '.join(risk_bits)}."
+                if risk_bits
+                else " Ryzyko strukturalne portfela pozostaje pod kontrolą, a głównym zagrożeniem byłoby emocjonalne reagowanie na pojedyncze nagłówki."
+            )
+            chances_txt = chance_part + risk_part
+
+            # 4. Praktyczny, ludzki wniosek na dziś
+            if ov_syms or (sell_syms and macro.gpr_is_elevated):
+                takeaway_txt = (
+                    f"Na dziś priorytetem jest spokój i obrona kapitału: zamiast dokładać ryzyko w niepewnym otoczeniu, "
+                    f"rozważ częściowe zabezpieczenie najsłabszych pozycji i utrzymanie bufora płynności (${portfolio_risk.liquid_capital_usd:,.0f}, "
+                    f"{portfolio_risk.liquid_share_pct:.0f}% portfela) do czasu uspokojenia wiadomości."
+                )
+            elif buy_syms and portfolio_risk.liquid_share_pct >= 10.0:
+                takeaway_txt = (
+                    f"Masz komfortowy bufor płynności (${portfolio_risk.liquid_capital_usd:,.0f} / {portfolio_risk.liquid_share_pct:.0f}% portfela) — "
+                    f"jeśli decydujesz się wykorzystać dzisiejsze sygnały ({', '.join(buy_syms[:2])}), rób to spokojnie w mniejszych transzach DCA "
+                    "zamiast angażować całość jednym ruchem."
+                )
+            else:
+                takeaway_txt = (
+                    f"Najrozsądniejszym podejściem na ten moment jest zachowanie obecnej struktury portfela (płynność {portfolio_risk.liquid_share_pct:.0f}% / "
+                    f"${portfolio_risk.liquid_capital_usd:,.0f}), unikanie impulsywnych transakcji i poczekanie na wyraźniejsze potwierdzenie kierunku na wykresach."
+                )
+
+            return "\n".join(
+                [
+                    f"**Nastroje i długofalowy wpływ wiadomości:** {mood_txt}",
+                    f"**Jak czytać to razem ze wskaźnikami:** {indicators_txt}",
+                    f"**Szanse i główne ryzyka:** {chances_txt}",
+                    f"**Wniosek doradczy dla Ciebie na dziś:** {takeaway_txt}",
+                ]
+            )
+
+        effective_summary = (ai_summary or "").strip()
+        summary_is_gemini = bool(effective_summary)
+        if not effective_summary:
+            effective_summary = _build_human_market_synthesis()
+
         # Wersja tekstowa (zwięzła)
         lines = [
             f"=== {subject} ===",
@@ -504,8 +660,13 @@ class NotificationManager:
             f"- Ryzyko: dzienny VaR 95% = {portfolio_risk.var_95_daily_pct:.2f}% | HHI = {portfolio_risk.hhi_concentration:.2f} | Beta vs BTC = {portfolio_risk.beta_vs_btc:.2f}",
             f"- Makro: Fear & Greed = {macro.fear_greed_value:.0f}/100 ({macro.fear_greed_label}) | GPR = {macro.gpr_value:.1f} pkt ({macro.gpr_spike_ratio:.2f}x MA30)",
         ]
-        if ai_summary:
-            lines += ["", "2. PODSUMOWANIE GEMINI AI", ai_summary.strip()]
+        if effective_summary:
+            sum_hdr = "2. KOMENTARZ DORADCZY AI (SYNTEZA RYNKU, NEWSÓW I SZANS)" if summary_is_gemini else "2. KOMENTARZ DORADCZY (SYNTEZA RYNKU, NEWSÓW I SZANS)"
+            lines += ["", sum_hdr]
+            for raw_ln in effective_summary.splitlines():
+                clean_ln = raw_ln.replace("**", "").strip()
+                if clean_ln:
+                    lines.append(f"- {clean_ln}")
 
         lines += ["", "3. REKOMENDACJE DLA PORTFELA (HITL)"]
         for r in portfolio_recs:
@@ -947,27 +1108,68 @@ class NotificationManager:
         ) if market_rows else "<p style='font-size:13px;color:#3F3F46;'>Brak śledzonych okazji.</p>"
 
         ai_summary_html = ""
-        if ai_summary.strip():
-            # Podziel komentarz strategiczny na przejrzyste, osobne punkty zamiast jednej zbitej bryły tekstu
-            raw_sents = [
-                s.strip()
-                for s in re.split(r"(?<=[.!?])\s+(?=[A-ZŁŚŻŹĆŃÓ])", ai_summary.strip().replace("**", ""))
-                if s.strip()
-            ]
-            sent_rows = "".join(
-                f"<div style='padding:5px 0;{'border-top:1px solid #ECECE6;' if i > 0 else ''}font-size:13px;line-height:1.58;color:#18181B;'>"
-                f"<span style='color:#D48806;font-weight:900;margin-right:6px;'>▪</span>{_highlight_numbers_html(sent)}</div>"
-                for i, sent in enumerate(raw_sents)
-            )
+        if effective_summary:
+            # Rozbij komentarz doradczy na czytelne, ludzkie sekcje (zarówno dla 4-blokowego formatu **Etykieta:**, jak i luźnego tekstu)
+            parsed_sections: list[tuple[str, str]] = []
+            for raw_ln in effective_summary.splitlines():
+                ln = re.sub(r"^\s*(?:[-•]|\*\s+)\s*", "", raw_ln.strip()).strip()
+                if not ln:
+                    continue
+                m_md = re.match(r"^\*{1,2}([^*:]{3,64}?):?\*{1,2}:?\s*(.+)$", ln)
+                m_pl = re.match(r"^([A-ZŁŚŻŹĆŃÓ][^:]{3,56}):\s*(.+)$", ln)
+                if m_md:
+                    parsed_sections.append((m_md.group(1).replace("*", "").strip(), m_md.group(2).replace("**", "").strip()))
+                elif m_pl:
+                    parsed_sections.append((m_pl.group(1).replace("*", "").strip(), m_pl.group(2).replace("**", "").strip()))
+
+            if parsed_sections:
+                sec_blocks: list[str] = []
+                for idx_s, (s_lbl, s_body) in enumerate(parsed_sections):
+                    low_s = s_lbl.lower()
+                    if "wniosek" in low_s or "dla ciebie" in low_s or "priorytet" in low_s:
+                        sec_blocks.append(
+                            f"<div style='margin-top:10px;padding:9px 11px;background:#FBF9F2;border:1px solid #DCDCD4;"
+                            f"border-left:4px solid #D48806;'>"
+                            f"<div style='font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:#8A5600;margin-bottom:3px;'>{html_lib.escape(s_lbl)}</div>"
+                            f"<div style='font-size:13px;line-height:1.58;color:#0A0A0A;word-break:break-word;'>{_highlight_numbers_html(s_body)}</div>"
+                            f"</div>"
+                        )
+                    else:
+                        accent_lbl = (
+                            "#075C2E"
+                            if ("szans" in low_s)
+                            else ("#0E7490" if ("wskaźnik" in low_s or "czytać" in low_s) else "#8A5600")
+                        )
+                        sep_css = "border-top:1px solid #ECECE6;padding-top:9px;margin-top:9px;" if idx_s > 0 else "padding-top:2px;"
+                        sec_blocks.append(
+                            f"<div style='{sep_css}'>"
+                            f"<div style='font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:{accent_lbl};margin-bottom:3px;'>{html_lib.escape(s_lbl)}</div>"
+                            f"<div style='font-size:13px;line-height:1.58;color:#18181B;word-break:break-word;'>{_highlight_numbers_html(s_body)}</div>"
+                            f"</div>"
+                        )
+                summary_inner_html = "".join(sec_blocks)
+            else:
+                raw_sents = [
+                    s.strip()
+                    for s in re.split(r"(?<=[.!?])\s+(?=[A-ZŁŚŻŹĆŃÓ])", effective_summary.replace("**", ""))
+                    if s.strip()
+                ]
+                summary_inner_html = "".join(
+                    f"<div style='padding:5px 0;{'border-top:1px solid #ECECE6;' if i > 0 else ''}font-size:13px;line-height:1.58;color:#18181B;'>"
+                    f"<span style='color:#D48806;font-weight:900;margin-right:6px;'>▪</span>{_highlight_numbers_html(sent)}</div>"
+                    for i, sent in enumerate(raw_sents)
+                )
+
+            badge_tag = "Gemini AI" if summary_is_gemini else "Analiza Doradcza"
             ai_summary_html = (
                 f"<div style='margin:16px 0;padding:13px 15px;background:#FFFFFF;border:1px solid #111111;"
                 f"border-left:6px solid #D48806;'>"
                 f"<div style='margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid #E5E5DF;'>"
                 f"<span style='display:inline-block;background:#111111;color:#FFFFFF;border-left:4px solid #D48806;"
-                f"padding:2px 7px;font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:0.08em;'>Gemini AI</span>"
-                f"<span style='font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:#0A0A0A;margin-left:8px;'>Komentarz strategiczny</span>"
+                f"padding:2px 7px;font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:0.08em;'>{badge_tag}</span>"
+                f"<span style='font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.07em;color:#0A0A0A;margin-left:8px;'>Komentarz doradczy — nastroje, wskaźniki i szanse</span>"
                 f"</div>"
-                f"{sent_rows}</div>"
+                f"{summary_inner_html}</div>"
             )
 
         alerts_section_html = ""

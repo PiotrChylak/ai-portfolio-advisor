@@ -406,6 +406,37 @@ class BrainAgent:
                 if (d_cfg.buy_threshold >= 0.29 or d_cfg.protective_gpr_ratio <= 1.18)
                 else ("Agresywny" if d_cfg.buy_threshold <= 0.18 else "Zbalansowany")
             )
+            # Najważniejsze newsy i rozkład nastrojów dla ludzkiej syntezy rynkowej w raporcie (0 dodatkowych zapytań API)
+            seen_news_t: set[str] = set()
+            ranked_news = sorted(
+                all_recent_news,
+                key=lambda it: abs(it.gpr_adjusted_score) + (0.25 if it.is_geopolitical else 0.0),
+                reverse=True,
+            )
+            top_market_news: list[dict[str, Any]] = []
+            for it in ranked_news:
+                tk = (it.title or "").strip().lower()[:68]
+                if not tk or tk in seen_news_t:
+                    continue
+                seen_news_t.add(tk)
+                top_market_news.append(
+                    {
+                        "title": (it.title or "")[:105],
+                        "source": (it.source or "")[:24],
+                        "tone": it.sentiment_label,
+                        "score": round(float(it.gpr_adjusted_score), 2),
+                        "geo": bool(it.is_geopolitical),
+                    }
+                )
+                if len(top_market_news) >= 6:
+                    break
+            pos_n = sum(1 for n in all_recent_news if n.sentiment_label == "POSITIVE")
+            neg_n = sum(1 for n in all_recent_news if n.sentiment_label == "NEGATIVE")
+            neu_n = max(0, len(all_recent_news) - pos_n - neg_n)
+            avg_nlp_all = round(
+                sum(float(n.gpr_adjusted_score) for n in all_recent_news) / max(1, len(all_recent_news)),
+                2,
+            )
             port_data = {
                 "strategy_profile": f"{strategy_profile} (Tech {int(round(d_cfg.weight_technical/d_w_sum*100))}%/NLP {int(round(d_cfg.weight_sentiment/d_w_sum*100))}%)",
                 "total_value_usd": portfolio_risk.total_value_usd,
@@ -417,6 +448,8 @@ class BrainAgent:
                 "total_unrealized_pnl_usd": portfolio_risk.total_unrealized_pnl_usd,
                 "total_unrealized_pnl_pct": portfolio_risk.total_unrealized_pnl_pct,
                 "disposition_effect_warning": portfolio_risk.disposition_effect_warning,
+                "news_mood": {"pos": pos_n, "neu": neu_n, "neg": neg_n, "avg_nlp": avg_nlp_all},
+                "top_market_news": top_market_news,
                 "sl_tp_triggers": [
                     {"symbol": v["symbol"], "status": v["status"], "pnl_pct": v["pnl_pct"], "threshold_pct": v["threshold_pct"]}
                     for v in sl_tp_triggers.values()
